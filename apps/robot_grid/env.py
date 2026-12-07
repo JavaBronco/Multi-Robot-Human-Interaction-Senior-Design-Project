@@ -120,6 +120,23 @@ class RobotGridEnv(gym.Env):
             raise ValueError(f"goal {goal} is on big_rock")
         self.goal = (r, c)
 
+    def candidate_effects(self) -> dict[int, dict[str, Any]]:
+        """Rule-filter predictions for every legal action, for the shared action log."""
+        effects: dict[int, dict[str, Any]] = {}
+        for a in np.flatnonzero(self.rules.mask((self.grid, self.pos))):
+            out = self.rules.outcome(self.grid, self.pos, int(a))
+            if out is None:
+                continue
+            e: dict[str, Any] = {}
+            if out.pos != self.pos:
+                e["terrain"] = TERRAINS[self.grid[out.pos]]
+            e["energy"] = float(out.energy)
+            if out.damage:
+                e["damage"] = float(out.damage)
+            e["goal_distance"] = abs(self.goal[0] - out.pos[0]) + abs(self.goal[1] - out.pos[1])
+            effects[int(a)] = e
+        return effects
+
     def step(self, action: int) -> tuple[dict[str, np.ndarray], float, bool, bool, dict[str, Any]]:
         outcome = self.rules.outcome(self.grid, self.pos, int(action))
         illegal = outcome is None

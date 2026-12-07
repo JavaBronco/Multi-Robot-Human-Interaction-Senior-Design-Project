@@ -23,6 +23,11 @@ STATUS_TEMPLATES = (
 HINTS = ("Avoid sand.", "Sand nearby: it costs extra energy and damage.", "Watch out for sand.")
 
 
+def terrain_types(env) -> np.ndarray:
+    """Per-cell terrain indices: the grid itself (Phase 1) or ``Terrain3D.types`` (Phase 2)."""
+    return getattr(env.grid, "types", env.grid)
+
+
 def compass_direction(drow: float, dcol: float) -> str:
     """8-way compass name of the offset (drow, dcol). North is row - 1; "here" if zero."""
     if drow == 0 and dcol == 0:
@@ -49,6 +54,8 @@ class InstructionBuilder:
 
     def task(self, env: RobotGridEnv) -> str:
         drow, dcol = env.goal[0] - env.pos[0], env.goal[1] - env.pos[1]
+        if drow == 0 and dcol == 0:
+            return "You are at the goal."
         return self._pick(TASK_TEMPLATES).format(
             direction=compass_direction(drow, dcol), distance=abs(drow) + abs(dcol)
         )
@@ -62,7 +69,7 @@ class InstructionBuilder:
     def hint(self, env: RobotGridEnv) -> str | None:
         r = env.view_radius
         r0, c0 = max(env.pos[0] - r, 0), max(env.pos[1] - r, 0)
-        window = env.grid[r0 : env.pos[0] + r + 1, c0 : env.pos[1] + r + 1]
+        window = terrain_types(env)[r0 : env.pos[0] + r + 1, c0 : env.pos[1] + r + 1]
         return self._pick(HINTS) if (window == SAND).any() else None
 
     def build(self, env: RobotGridEnv, human_task: str | None = None) -> str:
@@ -79,5 +86,5 @@ def visible_terrain(env: RobotGridEnv) -> dict[str, int]:
     """Count of each terrain class in the robot's view window (used by Q&A)."""
     r = env.view_radius
     r0, c0 = max(env.pos[0] - r, 0), max(env.pos[1] - r, 0)
-    window = env.grid[r0 : env.pos[0] + r + 1, c0 : env.pos[1] + r + 1]
+    window = terrain_types(env)[r0 : env.pos[0] + r + 1, c0 : env.pos[1] + r + 1]
     return {t: int((window == i).sum()) for i, t in enumerate(TERRAINS)}

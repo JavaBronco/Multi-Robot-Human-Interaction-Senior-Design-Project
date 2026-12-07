@@ -1,5 +1,11 @@
 """Embodiment-agnostic interfaces for the VLA + Unified HCI architecture (no app imports)."""
 
+from core.embodied.action_log import (
+    ActionCandidate,
+    ActionLogMapper,
+    format_action_log,
+    legal_candidates,
+)
 from core.embodied.action_mapper import ActionMapper
 from core.embodied.agent_policy import (
     AgentPolicy,
@@ -20,6 +26,10 @@ from core.embodied.types import (
 )
 
 __all__ = [
+    "ActionCandidate",
+    "ActionLogMapper",
+    "format_action_log",
+    "legal_candidates",
     "ActionMapper",
     "AgentPolicy",
     "AgentRole",

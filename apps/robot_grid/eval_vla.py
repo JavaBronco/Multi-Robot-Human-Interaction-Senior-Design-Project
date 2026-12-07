@@ -26,7 +26,7 @@ import numpy as np
 
 import apps.robot_grid.policies  # noqa: F401  (registers backends)
 from apps.robot_grid.expert import plan
-from apps.robot_grid.instructions import compass_direction
+from apps.robot_grid.instructions import compass_direction, terrain_types
 from apps.robot_grid.role import RobotRole, make_role
 from apps.robot_grid.rules import BIG_ROCK
 from apps.robot_grid.vla.splits import split_seeds
@@ -85,7 +85,7 @@ def episode_metrics(ctl: HCIController, seed: int, test: str) -> dict[str, Any]:
 def new_goal_for(role: RobotRole, seed: int) -> tuple[int, int] | None:
     """Deterministic reachable cell >= 3 steps from the robot, different from the old goal."""
     env, rng = role.env, np.random.default_rng(seed)
-    cells = [(int(r), int(c)) for r, c in np.argwhere(env.grid != BIG_ROCK)]
+    cells = [(int(r), int(c)) for r, c in np.argwhere(terrain_types(env) != BIG_ROCK)]
     rng.shuffle(cells)
     old_goal = env.goal
     try:

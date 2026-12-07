@@ -14,11 +14,11 @@ from core.run_logger import RUNS_ROOT, load_checkpoint
 from core.train import build_policy
 
 
-def latest_robot_checkpoint(root: Path = RUNS_ROOT) -> Path:
-    """Newest ``runs/robot_grid*/checkpoints/final.pt`` (other apps' runs are skipped)."""
-    ckpts = list(root.glob("robot_grid*/checkpoints/final.pt"))
+def latest_robot_checkpoint(root: Path = RUNS_ROOT, run_prefix: str = "robot_grid") -> Path:
+    """Newest ``runs/<run_prefix>*/checkpoints/final.pt`` (other apps' runs are skipped)."""
+    ckpts = list(root.glob(f"{run_prefix}*/checkpoints/final.pt"))
     if not ckpts:
-        raise FileNotFoundError(f"no robot_grid runs under {root}/; run core.train first")
+        raise FileNotFoundError(f"no {run_prefix} runs under {root}/; run core.train first")
     return max(ckpts, key=lambda p: p.stat().st_mtime)
 
 
@@ -28,10 +28,14 @@ class MaskedPPOPolicy:
     name = "masked_ppo"
 
     def __init__(
-        self, checkpoint: str | Path = "latest", deterministic: bool = True, seed: int = 0
+        self,
+        checkpoint: str | Path = "latest",
+        deterministic: bool = True,
+        seed: int = 0,
+        run_prefix: str = "robot_grid",
     ) -> None:
         if str(checkpoint) == "latest":
-            checkpoint = latest_robot_checkpoint()
+            checkpoint = latest_robot_checkpoint(run_prefix=run_prefix)
         ckpt = load_checkpoint(Path(checkpoint))
         cfg = ckpt["config"]
         app = load_app(cfg["app"])
@@ -64,5 +68,11 @@ class MaskedPPOPolicy:
 
 
 @register_policy("masked_ppo")
-def make_masked_ppo(checkpoint: str = "latest", deterministic: bool = True, seed: int = 0, **_):
-    return MaskedPPOPolicy(checkpoint, deterministic, seed)
+def make_masked_ppo(
+    checkpoint: str = "latest",
+    deterministic: bool = True,
+    seed: int = 0,
+    run_prefix: str = "robot_grid",
+    **_,
+):
+    return MaskedPPOPolicy(checkpoint, deterministic, seed, run_prefix)

@@ -1,7 +1,10 @@
 """Robot env state -> embodiment-agnostic ``Observation`` (image + language + status)."""
 
+from collections.abc import Sequence
+
 import numpy as np
 
+from apps.robot_grid.action_log import robot_action_log
 from apps.robot_grid.env import RobotGridEnv
 from apps.robot_grid.instructions import InstructionBuilder, compass_direction
 from apps.robot_grid.render import GridRenderer, Renderer
@@ -21,12 +24,14 @@ class RobotObsAdapter:
     ) -> None:
         self.renderer = renderer or GridRenderer()
         self.instructions = instructions or InstructionBuilder()
+        self.embodiment = EMBODIMENT
 
     def __call__(
         self,
         env: RobotGridEnv,
         raw_obs: dict[str, np.ndarray] | None = None,
         human_task: str | None = None,
+        history: Sequence[str] = (),
     ) -> Observation:
         drow, dcol = env.goal[0] - env.pos[0], env.goal[1] - env.pos[1]
         status = {
@@ -40,10 +45,17 @@ class RobotObsAdapter:
             "goal_distance": abs(drow) + abs(dcol),
             "steps": int(env.steps),
         }
+        instruction = self.instructions.build(env, human_task)
+        mask = env.rules.mask((env.grid, env.pos))
+        task = human_task.strip() if human_task else self.instructions.task(env)
+        cands, log = robot_action_log(env, mask, task, self.embodiment, history)
         return Observation(
-            image=self.renderer(env),
-            instruction=self.instructions.build(env, human_task),
+            image=self.renderer(env) if self.renderer is not None else None,
+            instruction=instruction,
             status=status,
-            embodiment=EMBODIMENT,
+            embodiment=self.embodiment,
             raw=raw_obs,
+            actions=cands,
+            action_log=log,
+            history=tuple(history),
         )

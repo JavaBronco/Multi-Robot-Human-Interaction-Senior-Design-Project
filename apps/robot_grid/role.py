@@ -1,5 +1,6 @@
 """``RobotRole``: the robot implementation of ``core.embodied.AgentRole``."""
 
+from collections import deque
 from typing import Any
 
 import numpy as np
@@ -30,6 +31,7 @@ class RobotRole:
         image_size: int = 224,
         randomize_instructions: bool = False,
         seed: int = 0,
+        history_len: int = 3,
     ) -> None:
         self.env = env or RobotGridEnv(**(env_cfg or {}))
         self.adapter = RobotObsAdapter(
@@ -41,6 +43,7 @@ class RobotRole:
         self._raw: dict[str, np.ndarray] = {}
         self._seed = seed
         self._first_reset = True
+        self.recent: deque[str] = deque(maxlen=history_len)
 
     def reset(self, scenario_seed: int | None = None) -> Observation:
         options = {SCENARIO_SEED_KEY: scenario_seed} if scenario_seed is not None else None
@@ -49,16 +52,20 @@ class RobotRole:
         self._raw, info = self.env.reset(seed=seed, options=options)
         self.scenario_seed = info[SCENARIO_SEED_KEY]
         self.human_task = None
+        self.recent.clear()
         return self.observe()
 
     def observe(self) -> Observation:
-        return self.adapter(self.env, self._raw, self.human_task)
+        return self.adapter(self.env, self._raw, self.human_task, tuple(self.recent))
 
     def legal_mask(self) -> np.ndarray:
         return self._raw[ACTION_MASK_KEY]
 
     def step(self, action: int) -> StepResult:
         self._raw, reward, terminated, truncated, info = self.env.step(int(action))
+        self.recent.append(
+            f"{ACTION_NAMES[int(action)]} ({'no-op' if info.get('illegal_action') else 'ok'})"
+        )
         done = terminated or truncated
         return StepResult(self.observe(), reward, done, bool(info.get("is_success", False)), info)
 

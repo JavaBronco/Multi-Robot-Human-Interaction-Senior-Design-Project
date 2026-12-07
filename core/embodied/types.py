@@ -18,21 +18,29 @@ class Observation:
     """What a VLA-style policy sees at one step.
 
     Attributes:
-        image: RGB uint8 array of shape (H, W, 3). The only visual interface to the policy.
+        image: RGB uint8 array of shape (H, W, 3), or None for text-only (action-log) agents.
         instruction: Natural-language task, e.g. "Move toward the goal to the north-east."
         status: Scalar state the agent knows about itself (energy, health, goal direction...).
         embodiment: Which action mapping applies, e.g. "robot_grid" or "pokemon_npc".
         raw: The env's native observation dict, for non-VLA backends such as masked PPO.
+        actions: Legal actions with rule-filter effects (``core.embodied.action_log``).
+        action_log: The rendered action-log text the policy reads (empty if not built).
+        history: Short descriptions of the last few steps, oldest first.
     """
 
-    image: np.ndarray
+    image: np.ndarray | None
     instruction: str
     status: Mapping[str, Any]
     embodiment: str
     raw: Mapping[str, np.ndarray] | None = None
+    actions: tuple[Any, ...] = ()
+    action_log: str = ""
+    history: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         img = self.image
+        if img is None:
+            return
         if img.dtype != np.uint8 or img.ndim != 3 or img.shape[2] != 3:
             raise ValueError(f"image must be uint8 (H, W, 3), got {img.dtype} {img.shape}")
 
