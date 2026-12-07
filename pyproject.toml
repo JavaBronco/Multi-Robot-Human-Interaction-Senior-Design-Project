@@ -26,6 +26,7 @@ vla = [
     "peft==0.11.1",
     "pillow>=10",
 ]
+sim = ["mujoco>=3.1", "imageio>=2.34", "imageio-ffmpeg>=0.5", "pillow>=10"]  # Phase 2/3
 quant = ["bitsandbytes>=0.43"]  # 4/8-bit OpenVLA, CUDA only
 # Local VLM for HCI Q&A. Needs a newer transformers than [vla]: use a separate venv.
 qa = ["transformers>=4.46", "pillow>=10"]
