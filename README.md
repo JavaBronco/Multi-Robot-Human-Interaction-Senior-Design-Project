@@ -1,5 +1,8 @@
 # Multi-Robot / Human Interaction — shared RL core
 
+> **New: OpenVLA + Unified HCI (robot app).** See [Robot app on OpenVLA + Unified HCI](#robot-app-on-openvla--unified-hci)
+> below. The masked-PPO core described first is unchanged and is now the baseline and one of the experts.
+
 One reinforcement-learning decision-maker (masked PPO) that drives several apps:
 
 - **`apps/robot_grid`**: robot navigation, Phase 1. A seeded procedural 2D grid with energy and health budgets.
@@ -42,8 +45,8 @@ These are from 500 held-out maps (scenario seeds 10⁹ … 10⁹+499). No traini
 
 | agent   | success rate  | episode length | return         |
 |---------|---------------|----------------|----------------|
-| trained | 0.998 ± 0.045 | 6.03 ± 1.36    | 9.71 ± 0.47    |
-| random  | 0.056 ± 0.230 | 18.75 ± 2.81   | -0.15 ± 2.35   |
+| trained | 0.998 ± 0.045 | 5.52 ± 1.02    | 9.73 ± 0.46    |
+| random  | 0.086 ± 0.280 | 20.53 ± 3.80   | 0.14 ± 2.86    |
 
 "random" picks uniformly among *legal* actions. Values are mean ± std over episodes.
 
@@ -61,8 +64,12 @@ core/
   evaluate.py   python -m core.evaluate
   run_logger.py run dirs, TensorBoard/W&B, checkpoints
   utils/        seeding, device, config loading
+  embodied/     Observation, Decision, HCI events, ActionMapper / AgentPolicy / AgentRole protocols
+  hci/          HCIController, Q&A backends (mock, local VLM), CLI
 apps/
   robot_grid/   env, rules (RuleFilter), encoder (CNN + MLP)
+                render, instructions, obs_adapter, action_mapping, role, expert (A*)
+                policies/ (mock, astar, masked_ppo, openvla), vla/ (demos, RLDS, LoRA), eval_vla
   pokemon_stub/ placeholder PettingZoo env, rules, encoder, scripted opponents
 configs/        one YAML per experiment
 tests/
@@ -130,7 +137,138 @@ Finally, add a test that runs `check_env_contract`, plus `gymnasium.utils.env_ch
   | crawl | target cell is not big_rock | 2 | 0 |
   | climb | target cell is big_rock | 4 | 0 |
   | jump (2 cells) | landing cell is not big_rock | 3 | landing on bedrock: 1 |
+  | wait | always (so every mask has a legal action) | 0 | 0 |
+
+  Actions are `Discrete(17)`: `kind * 4 + direction` for walk/climb/jump/crawl × north/east/south/west,
+  then `16 = wait`. Names are in `apps/robot_grid/rules.py:ACTION_NAMES`.
 
   No action may leave the grid. Episodes end at the goal (+10), when energy or health runs out, or at the step limit. Illegal actions only happen if the mask is ignored; they are no-ops that still cost a step.
 
 - **Pokémon stub.** The stub has no real mechanics: moves deal fixed placeholder damage, and the held-out "strongest_move" trainer can't be beaten by more than a coin flip. The `TODO(pokemon team)` comments mark where to plug in the Gen 3 simulator (for example Showdown via poke-env), the real legality rules, the observation and encoder, and the NPC trainer scripts.
+
+## Robot app on OpenVLA + Unified HCI
+
+### Architecture
+
+```
+          Sheet 1: one VLA backbone, per-embodiment action mapping
+
+                 ┌──────────── OpenVLA-7B ─────────────┐ ──► ActionMapper (per embodiment)
+                 └──────▲───────────────────▲──────────┘       robot: 17 reserved action tokens,
+                        │                   │                  constrained by the RuleFilter mask
+                     Image              Language               NPC: game controls (later)
+          (robot: rendered grid now,   (task instruction /
+           sim camera in Phase 2;       game text)
+           NPC: game screen, later)
+
+          Sheet 2: Unified HCI -- the agent acts like a human
+
+            ┌──────────────── HCIController ─────────────────┐
+            └──────▲───────────────▲───────────────▲─────────┘
+                 Image        Language (Q&A)     Human input
+                              Instruction /      Intervention: pause, resume, step,
+                              Question           override (rule-checked), set goal
+            AgentRole (RobotRole / NPC later)  ◄── HCI ──►  Human (CLI now, web UI later)
+```
+
+Everything shared lives in `core/embodied` and `core/hci` and imports no app code. The robot implements:
+
+| interface (core/embodied) | robot implementation |
+|---|---|
+| `Observation` (image 224×224×3 uint8, instruction, status, embodiment, raw) | `obs_adapter.RobotObsAdapter` = `render.GridRenderer` + `instructions.InstructionBuilder` |
+| `ActionMapper` | `action_mapping.TokenActionMapper` (main), `ZeroShotActionMapper` (baseline) |
+| `AgentPolicy` (`act(obs, legal_mask) -> Decision`) | `policies/`: `mock`, `astar`, `masked_ppo`, `openvla` |
+| `AgentRole` (what the HCI layer drives) | `role.RobotRole` |
+
+`AgentPolicy` is named that way to avoid clashing with `core.agent.policy.Policy` (the PPO network).
+`act` returns a `Decision` (action + `illegal_attempt` / `clamped` / info) rather than a bare int so
+evaluation can count illegal attempts and clamping. The rule filter stays the only source of legality:
+mappers only ever pick among actions the mask allows, and human overrides are checked against it too.
+
+**Action tokens.** OpenVLA's `ActionTokenizer` maps bin `d` (1..256) to token `vocab_size - d`. Our action
+`a` is treated as one action dimension in bin `a + 1`, i.e. token `32000 - (a + 1)`. Decoding takes the
+next-token logits over those 17 tokens, sets illegal ones to −∞, and takes the argmax.
+
+**Zero-shot baseline.** The pretrained 7-DoF output (x, y, z, roll, pitch, yaw, gripper) is projected:
+dominant of x/y → direction (+x north, +y west), z → climb/jump, gripper closing → crawl, tiny motion →
+wait. The result is clamped to the nearest legal action and the clamp rate is reported.
+
+### Setup and GPU requirements
+
+```bash
+pip install -e ".[dev]"            # everything except real models: tests, mock, A*, PPO, HCI CLI
+pip install -e ".[dev,vla]"        # + OpenVLA (pinned transformers 4.40.1 etc.)
+pip install -e ".[quant]"          # + bitsandbytes 4/8-bit (CUDA only)
+# Q&A VLM needs transformers >= 4.46, which conflicts with [vla]; use a second venv:
+python3.11 -m venv .venv-qa && .venv-qa/bin/pip install -e ".[qa]"
+```
+
+Official figures are from the OpenVLA README / `finetune.py`; rows marked "estimate" are not.
+
+| task | needs | notes |
+|---|---|---|
+| tests, mock, A*, PPO, HCI CLI | CPU | no downloads |
+| OpenVLA inference, bf16 | ~15 GB of weights + activations | CUDA recommended; `device: mps` is untested upstream and is unlikely to fit in an 18 GB M3 Pro's unified memory |
+| OpenVLA inference, 4-bit | ~7 GB (estimate), CUDA | `openvla.quantization: 4bit`, slightly worse actions |
+| LoRA fine-tuning (bf16, r=32) | CUDA, ≥ ~27 GB (official) | 48 GB fits batch 12, 80 GB batch 24 |
+| QLoRA fine-tuning | CUDA, ~24 GB card at batch 1–2 (estimate, untested) | `finetune.use_quantization: true`; official code notes lower quality |
+| Q&A local VLM (SmolVLM-Instruct, 2B) | ~5 GB (estimate), MPS or CUDA | should run on the M3 Pro; not yet tried |
+
+Model weights are **never downloaded implicitly**: `local_files_only: true` is the default in
+`configs/robot_vla.yaml` (`openvla` and `qa` sections). Set it to `false`, or pass `--allow-download` to
+`eval_vla`, when you intend to fetch them (OpenVLA-7B is ~15 GB). OpenVLA weights are under the
+Llama 2 Community License.
+
+### Running each backend
+
+```bash
+# Interactive HCI session (type 'help'); pick any backend / Q&A
+python -m core.hci.cli --config configs/robot_vla.yaml --set qa='{backend: mock}'
+python -m core.hci.cli --config configs/robot_vla.yaml --set policy='{backend: astar}'
+python -m core.hci.cli --config configs/robot_vla.yaml --set policy='{backend: masked_ppo, checkpoint: latest}'
+python -m core.hci.cli --config configs/robot_vla.yaml \
+    --set policy='{backend: openvla, action_mode: zero_shot}' openvla.local_files_only=false
+
+# Expert demos (A* + PPO on every seed), train/val/test split by scenario seed
+python -m apps.robot_grid.vla.demos --config configs/robot_vla.yaml
+python -m apps.robot_grid.vla.rlds_convert      # optional: RLDS builder format for the official pipeline
+
+# LoRA fine-tuning on CUDA (writes runs/openvla_lora/adapter)
+python -m apps.robot_grid.vla.finetune_lora --config configs/robot_vla.yaml --set openvla.local_files_only=false
+
+# Evaluation on held-out seeds -> runs/vla_eval_<timestamp>/{summary.md,results.json,episodes.csv,qa_review.md}
+python -m apps.robot_grid.eval_vla --config configs/robot_vla.yaml --agents masked_ppo astar mock --qa mock
+python -m apps.robot_grid.eval_vla --config configs/robot_vla.yaml --allow-download   # all agents
+```
+
+CLI commands: `n` step, `run [N]`, `pause`/`resume`, `override climb east`, `goal 3 5`,
+`i <new instruction>`, `? <question>`, `show`, `img obs.png`, `reset [seed]`. Every intervention and
+instruction is appended to `runs/hci/interventions.jsonl` with the policy's own choice alongside the
+human's, so it can be reused as correction data.
+
+### Data splits
+
+| split | scenario seeds | used for |
+|---|---|---|
+| train | 0 … n−1 (inside `TRAIN_SEED_RANGE`) | demos for fine-tuning |
+| val | 5·10⁸ … | fine-tuning validation accuracy |
+| test | 10⁹ … (`EVAL_SEED_START`) | `eval_vla`, never seen in training |
+
+### Current results (CPU backends, 200 test seeds)
+
+| agent | success | steps to goal | energy | damage | illegal attempts / step | latency ms |
+|---|---|---|---|---|---|---|
+| masked_ppo | 1.000 | 5.27 | 14.4 | 0.97 | 0.082 | 0.56 |
+| astar (full map) | 1.000 | 5.64 | 12.8 | 0.00 | 0 | 0.30 |
+| mock (greedy) | 1.000 | 5.22 | 13.6 | 1.12 | 0.075 | 0.03 |
+
+"Illegal attempts" = the policy's unmasked favourite was illegal; masking/constrained decoding caught it.
+A* minimises energy + damage, so it takes slightly more steps but no damage. All three also reach the goal
+100% after a mid-episode goal move or instruction change. OpenVLA rows need a GPU and the weights.
+
+### Embodiment-agnostic extension (Pokémon / NPC)
+
+A Pokémon/NPC side plugs in without touching `core/`: implement an `AgentRole` (game screen as
+`Observation.image`, battle/dialogue text in `instruction`), an `ActionMapper` from reserved tokens to game
+controls masked by its rule filter, register `AgentPolicy` backends, and point `hci.role` /
+`hci.policy_modules` in a config at them. The HCI controller, Q&A backends, and CLI are reused as-is.
