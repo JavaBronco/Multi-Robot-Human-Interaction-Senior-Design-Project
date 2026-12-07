@@ -1,6 +1,9 @@
 # Multi-Robot / Human Interaction — shared RL core
 
-> **New: OpenVLA + Unified HCI (robot app).** See [Robot app on OpenVLA + Unified HCI](#robot-app-on-openvla--unified-hci)
+> **New (Dec 2026): Phase 2 3D sim, Phase 3 multi-robot, shared action-log input.** See
+> [Phase 2 and 3: 3D sim, multi-robot, action log](#phase-2-and-3-3d-sim-multi-robot-action-log).
+>
+> **OpenVLA + Unified HCI (robot app).** See [Robot app on OpenVLA + Unified HCI](#robot-app-on-openvla--unified-hci)
 > below. The masked-PPO core described first is unchanged and is now the baseline and one of the experts.
 
 One reinforcement-learning decision-maker (masked PPO) that drives several apps:
@@ -272,3 +275,115 @@ A Pokémon/NPC side plugs in without touching `core/`: implement an `AgentRole` 
 `Observation.image`, battle/dialogue text in `instruction`), an `ActionMapper` from reserved tokens to game
 controls masked by its rule filter, register `AgentPolicy` backends, and point `hci.role` /
 `hci.policy_modules` in a config at them. The HCI controller, Q&A backends, and CLI are reused as-is.
+
+## Phase 2 and 3: 3D sim, multi-robot, action log
+
+The robot side now follows the project's current focus: Stage 2 (3D terrain with physics) and
+Stage 3 (several robots), with the same text input format the Pokémon side is moving to.
+
+### Shared action log (`core/embodied/action_log.py`)
+
+Instead of a screenshot, a policy can read a short log built from the rule filter:
+
+```
+Embodiment: robot_sim3d
+Task: Move toward the goal to the north.
+Status: energy 53/60, health 5/5, goal 5 north (distance 5), step 3
+Recent: jump west (ok); jump west (ok); walk north (ok)
+Legal actions:
+ 1. walk south (soil, energy 1.0, goal distance 6)
+ 2. walk west (bedrock, height -0.05 m, energy 1.0, goal distance 6)
+ 3. climb north (boulder, height +0.65 m, energy 8.2, goal distance 4)
+ 4. climb east (boulder, height +0.80 m, energy 9.4, goal distance 6)
+ 5. jump south (soil, height -0.05 m, energy 3.0, goal distance 7)
+ 6. jump west (soil, height -0.05 m, energy 3.0, goal distance 7)
+ 7. crawl south (soil, energy 2.0, goal distance 6)
+ 8. crawl west (bedrock, height -0.05 m, energy 2.0, goal distance 6)
+ 9. wait (energy 0.0, goal distance 5)
+Answer with the number of one legal action.
+```
+
+- Only legal actions are listed, numbered in action-index order, so the numbering can be rebuilt
+  from the mask alone. `ActionLogMapper` maps an answer ("3", "Action 3: jump south" or
+  "jump south") back to the env action; anything else is clamped and flagged, like the token
+  mapper.
+- `Observation` gained `actions`, `action_log` and `history`, and `image` may now be `None`.
+- `ActionCandidate.effects` is where an app puts its own predictions (terrain, height, energy for
+  the robot; type effectiveness, PP, etc. for Pokémon). The format and mapper are shared, so one
+  language model can serve both apps.
+- Backends: `log_rules` (CPU, reads only the log text; shows the log is enough to act on) and
+  `log_llm` (any local chat model via transformers, `local_files_only` by default).
+
+### Phase 2: `apps/robot_sim3d`
+
+- **Terrain:** seeded 10x10 maps where every cell has a terrain type *and* a ground height (hills
+  and dips), plus boulders. Legality now depends on height: walk steps up to 0.25 m, crawl
+  0.15 m, climb up to 0.9 m, and jumps clear obstacles up to 0.6 m (`apps/robot_sim3d/rules.py`).
+  Uphill moves cost extra energy and hard landings do damage.
+- **Physics:** a MuJoCo rover (`sim.py`). Each primitive (walk, crawl, climb, jump, wait) is a
+  short trajectory for position-controlled base actuators; MuJoCo integrates it with contacts and
+  the env reads the final cell back from the simulated pose. This is the usual high-level
+  policy over low-level controllers split: the rover is not a wheel/leg gait yet.
+- **Two modes:** `physics: false` applies rule outcomes directly (fast, used for training);
+  `physics: true` runs MuJoCo (evaluation and demos). Steps where the sim ends somewhere other
+  than the rules predicted are counted as `physics_mismatch`.
+- **Same interfaces as Phase 1:** same 17 actions, env contract and status vector, so masked PPO,
+  A*, mock, the action-log policies and the HCI layer all run on it unchanged.
+  `Sim3DRole` is the `AgentRole`; `use_image: true` adds the rover's 224x224 mast camera as
+  `Observation.image` for VLA backends.
+
+### Phase 3: `apps/robot_sim3d/multi.py`
+
+- `MultiRobotSim3DEnv` is a PettingZoo `ParallelEnv` (passes `parallel_api_test`) with 3 rovers
+  on a 12x12 map, each with its own start, goal, energy and health.
+- Teammates' cells are blocked by the rule filter (a jump can pass over one). Moves are checked
+  in a rotating priority order, so no two robots ever end a step in the same cell.
+- Each robot's observation has the Phase 2 format, so the single-robot PPO weights run on every
+  teammate (decentralized execution, shared weights). Language agents get a `Team:` line in
+  their action log.
+- Team reward: each robot's own step reward plus a bonus for everyone when all robots arrive.
+- Group movement: `set_group_goal(cell)` gives every active robot a distinct reachable goal near
+  one cell (the HCI "everyone regroup at X" command).
+
+### Running it
+
+```bash
+pip install -e ".[dev,sim]"                                  # adds mujoco, imageio
+python -m core.train --config configs/robot_sim3d.yaml       # PPO, ~5 min on CPU
+python -m apps.robot_sim3d.evaluate                          # physics on, 200 + 100 test maps
+python -m apps.robot_sim3d.showcase                          # demo video -> runs/showcase/
+```
+
+Rendering needs OpenGL: on macOS it works as is; on a Linux server set `MUJOCO_GL=egl`. Without a
+GPU (software rendering) the showcase video is very slow.
+
+### Results (physics on, held-out maps)
+
+Phase 2, one rover, 200 maps (10x10):
+
+| agent | success | steps | energy | damage |
+|---|---|---|---|---|
+| A* (full map) | 1.000 | 7.4 | 16.5 | 0.00 |
+| masked PPO (600k steps) | 0.970 | 7.2 | 20.5 | 1.19 |
+| log_rules (text only) | 0.895 | 13.5 | 19.5 | 0.88 |
+| random legal | 0.040 | 42.9 | 47.0 | 2.94 |
+
+Phase 3, team of 3, 100 maps (12x12):
+
+| agent | team success | robots at goal | steps |
+|---|---|---|---|
+| A* (replans around teammates) | 0.990 | 0.993 | 11.1 |
+| masked PPO (single-robot weights on each rover) | 0.860 | 0.947 | 16.3 |
+| log_rules (text only) | 0.460 | 0.787 | 54.2 |
+| random legal | 0.000 | 0.017 | 72.6 |
+
+The simulated rover ended a step somewhere other than predicted about once per 100 episodes.
+
+### Next steps
+
+- Train a team policy (MAPPO: shared actor, centralized critic) instead of reusing the
+  single-robot weights; add a teammate channel to the observation window.
+- Fine-tune a small language model on action logs from A* and PPO demos, for both the robot and
+  the Pokémon logs.
+- Replace the position-controlled base with a wheeled or legged controller.
+
