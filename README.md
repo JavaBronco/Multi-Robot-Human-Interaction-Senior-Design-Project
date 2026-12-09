@@ -1,5 +1,8 @@
 # Multi-Robot / Human Interaction — shared RL core
 
+> **New: a human directs a team of rovers** ("survey these sites", "spread out", "regroup at X").
+> See [Human-directed rover team](#human-directed-rover-team-appsrobot_sim3dmissionpy-corehciteampy).
+>
 > **New (Dec 2026): Phase 2 3D sim, Phase 3 multi-robot, shared action-log input.** See
 > [Phase 2 and 3: 3D sim, multi-robot, action log](#phase-2-and-3-3d-sim-multi-robot-action-log).
 >
@@ -379,8 +382,75 @@ Phase 3, team of 3, 100 maps (12x12):
 
 The simulated rover ended a step somewhere other than predicted about once per 100 episodes.
 
+### Human-directed rover team (`apps/robot_sim3d/mission.py`, `core/hci/team.py`)
+
+The project's main goal: **several rovers working together to do what a human tells them.** A human
+gives the *team* one command in plain words; the team splits the work, each rover carries out its
+share with its own policy, and the human can watch, ask, redirect or override at any time.
+
+```
+ human: "survey 2 3, 9 9, 4 10, 10 2"
+        |
+  parse_command  ->  TeamTask(kind="survey", targets=[...])
+        |
+  assign (task allocation: balanced routes)
+        |   robot_0: visit (10, 2)      robot_1: visit (9, 9)      robot_2: visit (4, 10) then (2, 3)
+        v
+  every tick: each rover's own AgentPolicy (same weights) acts on its own Observation;
+  idle rovers wait; the rule filter keeps rovers from colliding
+        |
+  shared progress: a site is done when *any* rover stands on it; if a rover breaks down,
+  its unvisited sites are re-allocated to the others
+```
+
+| command (examples) | what the team does |
+|---|---|
+| `survey 2 3, 9 9, 4 10` | every site visited by some rover; sites split to keep the longest route short |
+| `spread out` | one rover per sector of the map |
+| `regroup at 6 6` (`regroup` alone: team centre) | distinct free cells around the point |
+| `rover 1 go to 3 4`, `rovers 0 and 2 return`, `rover 2 stop`, `all stop` | orders for some rovers; during a survey, a stopped rover's sites go to its teammates |
+
+New shared pieces (no app imports, so a Pokémon/NPC team can implement them too):
+
+| interface | purpose | rover implementation |
+|---|---|---|
+| `core.embodied.team`: `TeamTask`, `Assignment`, `TeamRole`, `TeamStepResult` | a parsed command, one agent's share, the team API | `RoverTeamRole` |
+| `core.hci.team.TeamHCIController` | team commands, team/per-rover Q&A, pause/step the team, per-rover override (rule-checked) and goal, JSONL log | used as is |
+| `core.hci.team_cli` | terminal frontend (`@<n>` talks to one rover) | `configs/robot_team.yaml` |
+
+`MultiRobotSim3DEnv(park_at_goal=False)` is the mission mode: rovers stay active after reaching a
+waypoint so they can be re-tasked (the default `True` keeps the Phase 3 behaviour above).
+
+```bash
+python -m core.hci.team_cli --config configs/robot_team.yaml           # A* rovers
+python -m core.hci.team_cli --config configs/robot_team.yaml --set policy.backend=masked_ppo
+python -m apps.robot_sim3d.eval_missions --agents astar masked_ppo log_rules mock --episodes 50
+python -m apps.robot_sim3d.eval_missions --allocation everyone --missions survey breakdown  # baseline
+```
+
+**Mission results** (3 rovers, 12x12, 50 held-out maps per mission, rule-filter execution; a 5-map
+spot check with MuJoCo physics on gave the same A* success). `retask`: survey, then "regroup at X"
+after 4 steps. `breakdown`: one rover dies after 3 steps.
+
+| agent | survey | spread | regroup | retask | breakdown | survey steps |
+|---|---|---|---|---|---|---|
+| A* (full map) | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 7.9 |
+| masked PPO (single-rover weights) | 0.94 | 0.92 | 0.82 | 0.84 | 0.98 | 19.5 |
+| log_rules (text only) | 0.74 | 0.86 | 0.70 | 0.74 | 0.78 | 57.0 |
+| mock VLA | 0.62 | 0.74 | 0.64 | 0.50 | 0.62 | 79.9 |
+
+**Does splitting the work help?** Survey with A*: balanced allocation 7.9 team steps and 28.8 energy;
+the no-coordination baseline (every rover goes to every site) 9.4 steps and 54.5 energy, i.e. the
+split nearly halves the energy for the same job. Masked PPO: 36.8 vs 69.9 energy.
+
+Per-rover instructions ("Team survey of 4 sites: visit (4, 10) then (2, 3).") are what a language or
+VLA policy reads, so the OpenVLA / action-log backends plug into the team unchanged.
+
 ### Next steps
 
+- Language commands through a local LLM (the rule-based parser covers fixed phrasings; an LLM
+  would map free-form requests to the same `TeamTask`), and LLM Q&A for the team.
+- Team demos for VLA fine-tuning: (team command, rover view, per-rover instruction, A* action).
 - Train a team policy (MAPPO: shared actor, centralized critic) instead of reusing the
   single-robot weights; add a teammate channel to the observation window.
 - Fine-tune a small language model on action logs from A* and PPO demos, for both the robot and
