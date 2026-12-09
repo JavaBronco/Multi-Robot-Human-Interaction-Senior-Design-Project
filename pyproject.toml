@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mrhi"
 version = "0.1.0"
-description = "Shared masked-PPO decision-maker for the robot navigation and Pokémon battle apps."
+description = "Shared decision-makers (masked PPO, OpenVLA) and a Unified HCI layer for the robot and Pokémon apps."
 requires-python = ">=3.11"
 dependencies = [
     "torch>=2.2",
@@ -18,6 +18,18 @@ dependencies = [
 
 [project.optional-dependencies]
 wandb = ["wandb>=0.16"]
+# OpenVLA inference + LoRA fine-tuning. Versions pinned by the official OpenVLA repo.
+vla = [
+    "transformers==4.40.1",
+    "tokenizers==0.19.1",
+    "timm==0.9.10",
+    "peft==0.11.1",
+    "pillow>=10",
+]
+sim = ["mujoco>=3.1", "imageio>=2.34", "imageio-ffmpeg>=0.5", "pillow>=10"]  # Phase 2/3
+quant = ["bitsandbytes>=0.43"]  # 4/8-bit OpenVLA, CUDA only
+# Local VLM for HCI Q&A. Needs a newer transformers than [vla]: use a separate venv.
+qa = ["transformers>=4.46", "pillow>=10"]
 dev = ["pytest>=8.0", "ruff>=0.5"]
 
 [tool.setuptools.packages.find]

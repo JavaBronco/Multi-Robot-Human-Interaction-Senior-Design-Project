@@ -1,0 +1,80 @@
+# Robot app on the OpenVLA + Unified HCI architecture.
+# HCI CLI:     python -m core.hci.cli --config configs/robot_vla.yaml
+# Demos:       python -m apps.robot_grid.vla.demos --config configs/robot_vla.yaml
+# Fine-tune:   python -m apps.robot_grid.vla.finetune_lora --config configs/robot_vla.yaml  (GPU!)
+# Evaluate:    python -m apps.robot_grid.eval_vla --config configs/robot_vla.yaml
+seed: 0
+
+env:  # same world as configs/robot_grid_phase1.yaml
+  height: 8
+  width: 8
+  view_radius: 2
+  terrain_freqs: {soil: 0.5, bedrock: 0.2, sand: 0.2, big_rock: 0.1}
+  energy: 40.0
+  health: 5.0
+
+render:
+  image_size: 224   # OpenVLA input resolution
+
+instructions:
+  randomize: false  # demos.py forces true for the train split
+  append_status: true
+
+hci:
+  role: apps.robot_grid.role:make_role
+  policy_modules: [apps.robot_grid.policies]
+  history: 10       # last N steps given to Q&A
+
+# Active policy for the CLI. Backends: mock | astar | masked_ppo | openvla
+policy:
+  backend: mock
+  mode: greedy
+
+# Q&A backend. "local_vlm" downloads a ~4 GB model on first use; tests always use mock.
+qa:
+  backend: local_vlm
+  model_path: HuggingFaceTB/SmolVLM-Instruct
+  device: auto
+  local_files_only: true   # never download implicitly; set false (or pre-download) once
+
+openvla:  # shared settings for the openvla backend (merged into eval agents below)
+  model_path: openvla/openvla-7b
+  device: auto          # cuda > mps > cpu
+  dtype: bf16
+  quantization: null   # "4bit" / "8bit" need CUDA (bitsandbytes)
+  unnorm_key: bridge_orig
+  local_files_only: true   # ~15 GB download; set false only when you mean to fetch it
+
+demos:
+  out_dir: data/robot_vla_demos
+  experts: [astar, masked_ppo]   # both; each seed is rolled out by every expert
+  ppo_checkpoint: latest
+  splits: {train: 4000, val: 300, test: 300}   # number of scenario seeds per split
+  only_successful: true
+  shard_size: 2000
+
+finetune:  # LoRA on our action tokens. Needs CUDA with >= ~27 GB (bf16) -- see README.
+  data_dir: data/robot_vla_demos
+  out_dir: runs/openvla_lora
+  lora_rank: 32
+  lora_dropout: 0.0
+  batch_size: 8
+  grad_accumulation_steps: 2
+  learning_rate: 5.0e-4
+  max_steps: 5000
+  eval_every: 500
+  save_every: 1000
+  use_quantization: false   # QLoRA (4-bit), CUDA only, lower quality
+
+eval:
+  episodes: 200
+  out_dir: runs/vla_eval
+  intervention_step: 3      # when the recovery tests change the goal/instruction
+  qa_samples: 20
+  agents:
+    - {name: masked_ppo, backend: masked_ppo, checkpoint: latest}
+    - {name: astar, backend: astar}
+    - {name: mock, backend: mock, mode: greedy}
+    - {name: openvla_zero_shot, backend: openvla, action_mode: zero_shot}
+    - {name: openvla_finetuned, backend: openvla, action_mode: tokens,
+       adapter_path: runs/openvla_lora/adapter}
