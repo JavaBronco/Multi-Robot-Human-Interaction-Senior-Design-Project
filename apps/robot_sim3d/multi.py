@@ -43,6 +43,7 @@ class RobotState:
     steps: int = 0
     done: bool = False
     success: bool = False
+    reached: bool = False  # standing on the current goal (mission mode: robots don't park)
 
 
 class RobotView:
@@ -75,10 +76,15 @@ class MultiRobotSim3DEnv(ParallelEnv):
         width: int = 12,
         team_bonus: float = 5.0,
         physics: bool = False,
+        park_at_goal: bool = True,
         **single_cfg: Any,
     ) -> None:
         self.n = n_robots
         self.team_bonus = team_bonus
+        # True: a robot that reaches its goal is done (Phase 3 eval). False (missions): it stays
+        # active so a human or the mission layer can give it a new goal; ``info["reached_goal"]``
+        # marks the arrival.
+        self.park_at_goal = park_at_goal
         self.physics = physics
         # A Phase 2 env supplies terrain generation, rules, costs and observation encoding.
         self.base = RobotSim3DEnv(height=height, width=width, physics=False, **single_cfg)
@@ -210,12 +216,20 @@ class MultiRobotSim3DEnv(ParallelEnv):
         if not self.terrain.in_bounds(goal) or self.terrain.types[goal] == BIG_ROCK:
             raise ValueError(f"goal {goal} is off the map or on a boulder")
         self.robots[i].goal = goal
+        self.robots[i].reached = goal == self.robots[i].pos
         if self.sim is not None:
             self.sim.set_goal(i, goal)
 
     def set_group_goal(self, center: tuple[int, int]) -> dict[int, tuple[int, int]]:
         """Send every active robot to a distinct free cell near ``center`` (nearest first)."""
         active = [i for i, r in enumerate(self.robots) if not r.done]
+        assigned = self.group_cells(center, active)
+        for i, g in assigned.items():
+            self.set_goal(i, g)
+        return assigned
+
+    def group_cells(self, center: tuple[int, int], robots: list[int]) -> dict[int, tuple[int, int]]:
+        """Distinct free cells near ``center`` for ``robots`` (closest robot picks first)."""
         cells = sorted(
             (
                 tuple(map(int, c))
@@ -224,22 +238,20 @@ class MultiRobotSim3DEnv(ParallelEnv):
             ),
             key=lambda c: abs(c[0] - center[0]) + abs(c[1] - center[1]),
         )
-        taken = {r.pos for r in self.robots if r.done}
+        taken = {r.pos for j, r in enumerate(self.robots) if r.done or j not in robots}
         assigned: dict[int, tuple[int, int]] = {}
 
         def dist(i: int) -> int:
             p = self.robots[i].pos
             return abs(p[0] - center[0]) + abs(p[1] - center[1])
 
-        for i in sorted(active, key=dist):
+        for i in sorted(robots, key=dist):
             for c in cells:
                 if c in taken:
                     continue
                 assigned[i] = c
                 taken.add(c)
                 break
-        for i, g in assigned.items():
-            self.set_goal(i, g)
         return assigned
 
     def step(self, actions: dict[str, int]):
@@ -284,12 +296,17 @@ class MultiRobotSim3DEnv(ParallelEnv):
             r = -(
                 b.energy_cost * info["energy_used"] + b.damage_cost * info["damage"] + b.step_cost
             )
-            if st.pos == st.goal:
-                st.success = st.done = True
+            if st.pos == st.goal and (self.park_at_goal or not st.reached):
                 r += b.goal_bonus
-                if self.sim is not None:
-                    self.sim.hide(i)
-            elif st.energy <= 0 or st.health <= 0:
+                info["reached_goal"] = True
+                st.reached = True
+                if self.park_at_goal:
+                    st.success = st.done = True
+                    if self.sim is not None:
+                        self.sim.hide(i)
+            else:
+                st.reached = st.pos == st.goal
+            if not st.done and (st.energy <= 0 or st.health <= 0):
                 st.done = True
             rewards[f"robot_{i}"] = float(r)
             infos[f"robot_{i}"] = info
