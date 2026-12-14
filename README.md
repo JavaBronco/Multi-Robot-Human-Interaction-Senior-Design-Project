@@ -497,7 +497,10 @@ Dataset: 7,916 rover decisions (450 maps) and 6,819 battle decisions (314 traine
 |---|---|---|---|---|
 | random (chance) | 0.10 (0.09) | 0.33 (0.33) | 0.00 / 0.02 / 0.02 / 0.00 / 0.00 | 0.31 |
 | hand-written rules | 0.56 | 0.50 | 0.74 / 0.86 / 0.70 / 0.74 / 0.78 | 0.63 |
+| Qwen2.5-0.5B, untrained, text only (one model for both)* | 0.14 | 0.38 | 0.00 / 0.00 / 0.00 / 0.00 / 0.00 | 0.30 |
 
 3,243 test decisions, 50 maps per mission type, 100 battles against 52 held-out trainers. No illegal
-actions. The `joint_llm` policy (one local language model, optional LoRA adapter) is wired into
-the same evaluation; no trained model has been evaluated yet.
+actions. \*`joint_llm`, untrained: 500 test decisions per task, 10 maps per mission type, 50
+battles; 0.7% illegal answers in battles (mapped to option 1). One set of weights answers every
+rover and battle prompt; it reads the action log only (no image). This is the before-training
+point: next is LoRA fine-tuning on `data/joint`, then a vision-language model for the screenshots.
