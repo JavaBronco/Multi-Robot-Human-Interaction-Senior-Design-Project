@@ -549,6 +549,7 @@ It needs its own venv (MiniVLA pins transformers 4.40.1); setup is in the module
 # LoRA training on both tasks, stops after 3 hours; adapter/ = latest, best/ = best on val
 .venv-minivla/bin/python -m apps.joint.finetune_minivla --records data/joint \
     --out runs/joint_minivla_lora --max-minutes 180
+# pause any time with Ctrl+C (progress is saved); continue later with the same command + --resume
 # after training
 .venv-minivla/bin/python -m apps.joint.eval_joint --policies joint_minivla --images \
     --records data/joint --split test --max-records 300 --episodes 0 --battles 0 \

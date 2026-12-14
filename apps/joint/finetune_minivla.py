@@ -8,11 +8,16 @@ Qwen2.5-0.5B language model; loss only on the option token and ``<|im_end|>``. B
 mixed in every batch. Every ``--eval-every`` steps, agreement with the experts is measured per
 task on a fixed validation subset, and the adapter is saved (``adapter/`` = latest,
 ``best/`` = highest mean validation agreement). ``train_log.jsonl`` has every logged step.
+
+Pausing: progress (LoRA weights, optimizer, step, data position) is saved to ``state.pt`` every
+``--save-every`` steps and when the run is stopped (Ctrl+C / kill), so it can be trained in
+sessions: rerun the same command with ``--resume``. ``--max-minutes`` limits one session.
 """
 
 import argparse
 import json
 import random
+import signal
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -57,18 +62,28 @@ def main() -> None:
     p.add_argument("--max-train-records", type=int, default=None)
     p.add_argument("--val-per-task", type=int, default=100)
     p.add_argument("--eval-every", type=int, default=200)
+    p.add_argument("--save-every", type=int, default=50)
+    p.add_argument("--resume", action="store_true", help="continue from <out>/state.pt")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
     import torch
-    from peft import LoraConfig, get_peft_model
-    from torch.utils.data import DataLoader
+    from peft import (
+        LoraConfig,
+        get_peft_model,
+        get_peft_model_state_dict,
+        set_peft_model_state_dict,
+    )
 
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "args.json").write_text(json.dumps(vars(args), indent=2))
+    state_path = out / "state.pt"
+    if args.resume and not state_path.exists():
+        raise SystemExit(f"--resume: no {state_path}")
+    if not args.resume:
+        (out / "args.json").write_text(json.dumps(vars(args), indent=2))
 
     m = load_minivla(device=args.device)
     llm = get_peft_model(
@@ -98,9 +113,6 @@ def main() -> None:
                   [recs[i] for i in sorted(rng.permutation(len(recs))[: args.val_per_task])])
     ]  # fmt: skip
     pad = m.tokenizer.pad_token_id
-    loader = DataLoader(
-        train, batch_size=args.batch, shuffle=True, collate_fn=lambda b: collate(b, pad)
-    )
     params = [q for q in m.vlm.parameters() if q.requires_grad]
     optim = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0)
     sizes = {k: len(v) for k, v in by_task.items()}
@@ -113,13 +125,53 @@ def main() -> None:
         log.write(json.dumps(rec) + "\n")
         log.flush()
 
-    before = validate(m, val)
-    write({"step": 0, **before})
-    best = before["val/mean"]
-    step, micro, start, losses = 0, 0, time.time(), []
+    if args.resume:
+        st = torch.load(state_path, map_location="cpu", weights_only=False)
+        set_peft_model_state_dict(llm, st["lora"])
+        optim.load_state_dict(st["optim"])
+        step, pos, best, before, past = (
+            st["step"],
+            st["pos"],
+            st["best"],
+            st["before"],
+            st["minutes"],
+        )
+        write({"resumed_at_step": step, "total_minutes": round(past, 2)})
+    else:
+        before = validate(m, val)
+        write({"step": 0, **before})
+        step, pos, best, past = 0, 0, before["val/mean"], 0.0
+
+    def save_state() -> None:
+        torch.save(
+            {"lora": get_peft_model_state_dict(llm), "optim": optim.state_dict(), "step": step,
+             "pos": pos, "best": best, "before": before,
+             "minutes": past + (time.time() - start) / 60},
+            state_path,
+        )  # fmt: skip
+        llm.save_pretrained(out / "adapter")
+
+    stop = {"now": False}
+
+    def request_stop(*_) -> None:
+        stop["now"] = True
+        print("stopping after this step; progress will be saved", flush=True)
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+
+    def order(epoch: int) -> np.ndarray:
+        """Fixed shuffle per epoch, so a resumed run continues where it left off."""
+        return np.random.default_rng(args.seed + epoch).permutation(len(train))
+
+    per_step = args.batch * args.accum
+    micro, start, losses = 0, time.time(), []
     done = False
     while not done:
-        for batch in loader:
+        epoch, offset = divmod(pos, len(train))
+        idx = order(epoch)[offset:]
+        for i in range(0, len(idx), args.batch):
+            batch = collate([train[int(j)] for j in idx[i : i + args.batch]], pad)
             m.vlm.train()
             b = {
                 k: (
@@ -138,25 +190,33 @@ def main() -> None:
             optim.step()
             optim.zero_grad()
             step += 1
+            pos = offset + i + args.batch + epoch * len(train)
             minutes = (time.time() - start) / 60
-            done = step >= args.max_steps or (
-                args.max_minutes is not None and minutes >= args.max_minutes
+            done = (
+                stop["now"]
+                or step >= args.max_steps
+                or (args.max_minutes is not None and minutes >= args.max_minutes)
             )
-            rec = {"step": step, "loss": float(np.mean(losses)), "minutes": round(minutes, 2),
-                   "epoch": round(step * args.batch * args.accum / len(train), 3)}  # fmt: skip
+            rec = {"step": step, "loss": float(np.mean(losses)),
+                   "minutes": round(past + minutes, 2),
+                   "epoch": round(step * per_step / len(train), 3)}  # fmt: skip
             losses = []
-            if step % args.eval_every == 0 or done:
+            if step % args.eval_every == 0 or (done and not stop["now"]):
                 rec |= validate(m, val)
-                llm.save_pretrained(out / "adapter")
                 if rec["val/mean"] > best:
                     best = rec["val/mean"]
                     llm.save_pretrained(out / "best")
+            if step % args.save_every == 0 or done:
+                save_state()
             if step % 10 == 0 or len(rec) > 4:
                 write(rec)
             if done:
                 break
+        else:
+            pos = (epoch + 1) * len(train)  # epoch finished; partial accumulation is dropped
     log.close()
-    print(f"done: {step} steps; before {before['val/mean']:.3f}, best {best:.3f}; adapter in {out}")
+    how = "paused (rerun with --resume)" if stop["now"] else "done"
+    print(f"{how}: step {step}; val before {before['val/mean']:.3f}, best {best:.3f}; in {out}")
 
 
 if __name__ == "__main__":
