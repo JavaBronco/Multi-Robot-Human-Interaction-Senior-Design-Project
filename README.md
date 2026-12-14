@@ -528,3 +528,29 @@ python -m apps.joint.finetune_openvla --config configs/joint_openvla.yaml \
 python -m apps.joint.eval_joint --policies joint_openvla --images --records data/joint \
     --split test --policy-cfg '{"adapter_path": "runs/joint_openvla_lora/adapter"}'
 ```
+
+### MiniVLA: the same plan at 1B, on a Mac (`apps/joint/minivla.py`)
+
+[MiniVLA](https://github.com/Stanford-ILIAD/openvla-mini) is OpenVLA with Qwen2.5-0.5B in place of
+the 7B Llama-2 (same DINOv2 + SigLIP vision, ~1.25B parameters in all). We start from its base VLM
+(`Stanford-ILIAD/prism-qwen25-extra-dinosiglip-224px-0_5b`), give it the image plus the action
+log as a Qwen chat turn, and train it to answer `<|extra_{k-1}|>` for option k. It runs on an 18 GB
+Apple Silicon Mac: ~0.35 s and ~2.8 GB per decision; LoRA training ~1.1 s per example
+(batch 1 x 8 accumulation; larger batches run out of memory), so one pass over the 9,557 training
+decisions takes ~3 hours.
+
+It needs its own venv (MiniVLA pins transformers 4.40.1); setup is in the module docstring. Their
+`openvla-mini` repo is cloned next to this one, unmodified.
+
+```bash
+# before training (300 test decisions per task)
+.venv-minivla/bin/python -m apps.joint.eval_joint --policies joint_minivla --images \
+    --records data/joint --split test --max-records 300 --episodes 0 --battles 0
+# LoRA training on both tasks, stops after 3 hours; adapter/ = latest, best/ = best on val
+.venv-minivla/bin/python -m apps.joint.finetune_minivla --records data/joint \
+    --out runs/joint_minivla_lora --max-minutes 180
+# after training
+.venv-minivla/bin/python -m apps.joint.eval_joint --policies joint_minivla --images \
+    --records data/joint --split test --max-records 300 --episodes 0 --battles 0 \
+    --policy-cfg '{"adapter": "runs/joint_minivla_lora/best"}'
+```
