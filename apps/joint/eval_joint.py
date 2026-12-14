@@ -33,6 +33,7 @@ from core.run_logger import RUNS_ROOT
 
 
 def build(name: str, cfg: dict[str, Any] | None = None) -> AgentPolicy:
+    import apps.joint.openvla  # noqa: F401
     import apps.joint.policies  # noqa: F401  (register backends)
     import apps.robot_grid.policies  # noqa: F401
 

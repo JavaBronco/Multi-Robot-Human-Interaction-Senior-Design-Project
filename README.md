@@ -504,3 +504,27 @@ actions. \*`joint_llm`, untrained: 500 test decisions per task, 10 maps per miss
 battles; 0.7% illegal answers in battles (mapped to option 1). One set of weights answers every
 rover and battle prompt; it reads the action log only (no image). This is the before-training
 point: next is LoRA fine-tuning on `data/joint`, then a vision-language model for the screenshots.
+
+### OpenVLA as the joint model (`apps/joint/openvla.py`)
+
+OpenVLA-7B reads the image (rover camera or battle screen) plus the action-log text as its prompt
+(`In: <action log>\nOut:`) and answers with one reserved token per option number 1-16, decoded
+only over the options actually listed. One output head therefore serves both tasks; training uses
+the same LoRA recipe as the single-robot pipeline (`apps/robot_grid/vla/finetune_lora.py`).
+
+Needs a CUDA GPU: ~15 GB to run, >= ~27 GB to fine-tune (or QLoRA on a 24 GB card). It does not
+fit an 18 GB Mac. Use a separate environment with the OpenVLA pins (`pip install -e .[vla,sim,pokemon]`,
+transformers 4.40.1) and copy `data/joint` (189 MB) over.
+
+```bash
+# 1. Before-training baseline (downloads ~15 GB the first time)
+python -m apps.joint.eval_joint --policies joint_openvla --images --records data/joint \
+    --split test --max-records 500 --episodes 0 --battles 0 \
+    --policy-cfg '{"local_files_only": false}'
+# 2. Fine-tune on both tasks mixed (~600 steps per epoch at 16 records/step)
+python -m apps.joint.finetune_openvla --config configs/joint_openvla.yaml \
+    --set openvla.local_files_only=false
+# 3. After training: same benchmark, per task
+python -m apps.joint.eval_joint --policies joint_openvla --images --records data/joint \
+    --split test --policy-cfg '{"adapter_path": "runs/joint_openvla_lora/adapter"}'
+```
