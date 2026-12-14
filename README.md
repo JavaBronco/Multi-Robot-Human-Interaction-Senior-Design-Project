@@ -457,3 +457,47 @@ VLA policy reads, so the OpenVLA / action-log backends plug into the team unchan
   the Pokémon logs.
 - Replace the position-controlled base with a wheeled or legged controller.
 
+
+## One model for both tasks: rovers and Pokémon battles (`apps/joint`)
+
+The target is a single model that plays turn-based Pokémon battles *and* drives the rover team.
+Both tasks are posed the same way: at each decision the model gets a 224x224 image plus an action
+log (task, status, numbered legal actions) and answers with one number.
+
+- **Battles** (`apps/pokemon_battle`, uses the Poke-Battle-Sim repo next to this one, unmodified):
+  at each turn prompt the battle state is drawn as a Gen 3-style screen (`render.py`) and written as
+  an action log (`action_log.py`). 10 actions: moves 1-4, switch to team slot 1-6. Benchmark =
+  *mirror match*: the model plays the same trainer's team as the cartridge NPC AI, so 0.5 win rate
+  means "as good as the cartridge AI".
+- **Rovers** (`apps/robot_sim3d`): each rover's camera view plus its per-rover instruction.
+- **Data** (`core/embodied/records.py`): one `DecisionRecord` format for both (`records.jsonl` +
+  `images/`). Experts: A* for rovers, the cartridge NPC AI for battles. Splits: rovers by map seed,
+  battles by trainer, so test maps and test trainers are never in training.
+
+```bash
+# Pokémon server (in Poke-Battle-Sim; needs Node >= 22)
+NODE_BINARY=/opt/homebrew/opt/node@24/bin/node python scripts/start_showdown.py --port 8000
+
+# Dataset (both tasks into one directory)
+python -m apps.robot_sim3d.export_records --out data/joint --split train --episodes 300 --images
+python -m apps.pokemon_battle.collect     --out data/joint --split train --battles 300
+# ... same for --split val (50) and --split test (100)
+
+# One report per model on both tasks -> runs/joint_eval_<timestamp>/{summary.md,results.json}
+python -m apps.joint.eval_joint --policies joint_random joint_rules --records data/joint \
+    --split test --episodes 50 --battles 100
+python -m apps.joint.eval_joint --policies joint_llm --policy-cfg '{"model": "<hf id or path>"}'
+```
+
+### Baselines (2026-12-13, held-out test split)
+
+Dataset: 7,916 rover decisions (450 maps) and 6,819 battle decisions (314 trainers).
+
+| policy | rover: agrees with A* | battle: agrees with NPC AI | rover missions (survey / spread / regroup / retask / breakdown) | battle win rate vs NPC AI |
+|---|---|---|---|---|
+| random (chance) | 0.10 (0.09) | 0.33 (0.33) | 0.00 / 0.02 / 0.02 / 0.00 / 0.00 | 0.31 |
+| hand-written rules | 0.56 | 0.50 | 0.74 / 0.86 / 0.70 / 0.74 / 0.78 | 0.63 |
+
+3,243 test decisions, 50 maps per mission type, 100 battles against 52 held-out trainers. No illegal
+actions. The `joint_llm` policy (one local language model, optional LoRA adapter) is wired into
+the same evaluation; no trained model has been evaluated yet.
