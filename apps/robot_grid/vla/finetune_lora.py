@@ -105,7 +105,15 @@ def action_predictions(model, logits, labels, mapper: TokenActionMapper, legal_m
     return unconstrained, constrained
 
 
-def finetune(cfg: dict[str, Any], allow_non_cuda: bool = False) -> Path:
+def finetune(
+    cfg: dict[str, Any],
+    allow_non_cuda: bool = False,
+    make_dataset=None,
+    make_mapper=None,
+) -> Path:
+    """LoRA fine-tune. ``make_dataset(split, processor, mapper)`` and ``make_mapper(vocab_size)``
+    swap in another dataset / answer-token set (the joint model uses them); defaults are the
+    robot_grid demos and its 17 action tokens."""
     import torch
     from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
     from torch.utils.data import DataLoader
@@ -157,13 +165,16 @@ def finetune(cfg: dict[str, Any], allow_non_cuda: bool = False) -> Path:
     )
     model.print_trainable_parameters()
 
-    mapper = TokenActionMapper(processor.tokenizer.vocab_size)
+    mapper = (make_mapper or TokenActionMapper)(processor.tokenizer.vocab_size)
     pad_id = processor.tokenizer.pad_token_id
     if pad_id is None:
         pad_id = processor.tokenizer.eos_token_id
 
     def loader(split: str, shuffle: bool) -> DataLoader:
-        ds = DemoDataset(fcfg["data_dir"], split, processor, mapper)
+        if make_dataset is not None:
+            ds = make_dataset(split, processor, mapper)
+        else:
+            ds = DemoDataset(fcfg["data_dir"], split, processor, mapper)
         return DataLoader(
             ds,
             batch_size=fcfg.get("batch_size", 8),
