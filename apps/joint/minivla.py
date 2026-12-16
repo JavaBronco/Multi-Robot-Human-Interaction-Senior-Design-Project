@@ -20,6 +20,9 @@ Environment: MiniVLA pins transformers 4.40.1 / timm 0.9.10, so it lives in its 
     .venv-minivla/bin/pip install torch==2.5.1 torchvision==0.20.1 transformers==4.40.1 \\
         tokenizers==0.19.1 timm==0.9.10 peft==0.11.1 draccus==0.8.0 einops jsonlines rich \\
         sentencepiece accelerate huggingface_hub pillow "numpy<2" pyyaml pytest
+    # for live rover missions and battles in eval_joint
+    .venv-minivla/bin/pip install gymnasium==1.3.0 pettingzoo tensorboard \\
+        poke-env==0.16.1 mujoco==4.1.0
     git clone https://github.com/Stanford-ILIAD/openvla-mini ../openvla-mini
     .venv-minivla/bin/pip install --no-deps -e ../openvla-mini -e .
 

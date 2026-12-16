@@ -534,7 +534,11 @@ python -m apps.joint.eval_joint --policies joint_openvla --images --records data
 [MiniVLA](https://github.com/Stanford-ILIAD/openvla-mini) is OpenVLA with Qwen2.5-0.5B in place of
 the 7B Llama-2 (same DINOv2 + SigLIP vision, ~1.25B parameters in all). We start from its base VLM
 (`Stanford-ILIAD/prism-qwen25-extra-dinosiglip-224px-0_5b`), give it the image plus the action
-log as a Qwen chat turn, and train it to answer `<|extra_{k-1}|>` for option k. It runs on an 18 GB
+log as a Qwen chat turn, and train it to answer `<|extra_{k-1}|>` for option k. The base checkpoint
+never trained those tokens and their embeddings are near-identical (max difference ~1e-4), so the
+model cannot prefer one option over another and LoRA (embeddings frozen) cannot fix it; a first
+3-hour run stayed at loss 4.01. `init_option_rows` therefore copies the embeddings of the letters
+A..P into the 16 option rows at load time, for training and inference alike. It runs on an 18 GB
 Apple Silicon Mac: ~0.35 s and ~2.8 GB per decision; LoRA training ~1.1 s per example
 (batch 1 x 8 accumulation; larger batches run out of memory), so one pass over the 9,557 training
 decisions takes ~3 hours.
@@ -554,4 +558,40 @@ It needs its own venv (MiniVLA pins transformers 4.40.1); setup is in the module
 .venv-minivla/bin/python -m apps.joint.eval_joint --policies joint_minivla --images \
     --records data/joint --split test --max-records 300 --episodes 0 --battles 0 \
     --policy-cfg '{"adapter": "runs/joint_minivla_lora/best"}'
+# live: 30 battles (Showdown server running), then 3 maps per rover mission
+.venv-minivla/bin/python -m apps.joint.eval_joint --policies joint_minivla \
+    --policy-cfg '{"adapter": "runs/joint_minivla_lora/best"}' --episodes 0 --battles 30
+.venv-minivla/bin/python -m apps.joint.eval_joint --policies joint_minivla \
+    --policy-cfg '{"adapter": "runs/joint_minivla_lora/best"}' --episodes 3 --battles 0
 ```
+
+### MiniVLA results (2026-12-16)
+
+One 3-hour LoRA run on both tasks mixed (rank 32, lr 2e-4, batch 1 x 8 accumulation, 1,501 steps,
+~1.26 epochs). Best checkpoint at step 1,400 by mean validation agreement (100 val decisions per
+task, checked every 200 steps):
+
+| step | minutes | loss | rover val | battle val |
+|---|---|---|---|---|
+| 0 | 0 | - | 13% | 42% |
+| 400 | 49 | 1.07 | 40% | 44% |
+| 800 | 97 | 0.82 | 60% | 42% |
+| 1,200 | 145 | 0.69 | 67% | 48% |
+| 1,400 | 168 | 0.65 | 71% | 48% |
+
+Held-out test, every policy on the same 300 decisions per task and the same 3 maps per mission:
+
+| policy | rover agreement | battle agreement | rover missions | battle win rate vs cartridge AI |
+|---|---|---|---|---|
+| chance | 9.4% | 34.5% | - | - |
+| joint_random | 8.0% | 33.3% | 0 / 15 | 31%* |
+| joint_rules | 61.0% | 47.7% | 12 / 15 | 63%* |
+| joint_minivla, untrained | 17.0% | 38.3% | - | - |
+| **joint_minivla, trained on both** | **70.0%** | **49.7%** | **9 / 15** | **63% (19 / 30)** |
+
+\* from the 100-battle baseline run above. One set of weights beats the task-specific rules on
+rover agreement, matches them on battles, and ties them on live win rate, but completes fewer
+missions (per mission: survey 3/3, spread 2/3, regroup 1/3, retask 1/3, breakdown 2/3; rules
+3, 2, 2, 2, 3). No illegal actions; ~0.55 s per decision. Samples are small: 30 battles give a
+95% interval of roughly 45-78% on the win rate, and missions use 3 maps each. The untrained row
+uses the fixed option embeddings, so it replaces the earlier 11.7% / 36.3%.
