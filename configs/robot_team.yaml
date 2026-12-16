@@ -1,0 +1,25 @@
+# A human directs a team of rovers (Phase 3 env in mission mode). Used by core.hci.team_cli and
+# apps.robot_sim3d.eval_missions. Every rover runs its own copy of the same policy.
+seed: 0
+
+env:
+  n_robots: 3
+  height: 12
+  width: 12
+  max_steps: 200
+  physics: false          # true: MuJoCo executes every move (slower)
+
+hci:
+  team_role: apps.robot_sim3d.mission:make_team_role
+  agent_policy: apps.robot_sim3d.mission:make_agent_policy
+  history: 10
+  recent: 3
+
+# Optional mission given at start-up (otherwise type one): e.g. "survey 2 3, 9 9, 4 10"
+mission: null
+
+policy:
+  backend: astar          # astar | masked_ppo | mock | log_rules | log_llm | openvla
+
+qa:
+  backend: mock           # team-aware mock; local_vlm also works (text context)
