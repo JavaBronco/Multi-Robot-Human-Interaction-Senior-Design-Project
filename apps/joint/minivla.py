@@ -141,6 +141,28 @@ class MiniVLA:
         return {k: v[None].to(self.device, torch.bfloat16) for k, v in px.items()}
 
 
+OPTION_SEEDS = "ABCDEFGHIJKLMNOP"  # one distinct ordinary token per option
+
+
+def init_option_rows(llm, tokenizer) -> None:
+    """Give the 16 option tokens distinct embeddings (copies of the letters A..P).
+
+    The base checkpoint never trained the ``<|extra_k|>`` rows, so they are all but
+    identical (max difference ~1e-4) and the model cannot express which option it
+    prefers; LoRA leaves the tied embedding frozen, so training cannot fix that.
+    The copy is deterministic, so training and inference see the same rows.
+    """
+    import torch
+
+    seeds = tokenizer.convert_tokens_to_ids(list(OPTION_SEEDS))
+    options = tokenizer.convert_tokens_to_ids([option_token(k) for k in range(1, 17)])
+    with torch.no_grad():
+        for emb in {
+            id(e): e for e in (llm.get_input_embeddings(), llm.get_output_embeddings())
+        }.values():
+            emb.weight[options] = emb.weight[seeds].clone()
+
+
 def load_minivla(
     checkpoint: str | None = None,
     adapter: str | None = None,
@@ -175,6 +197,7 @@ def load_minivla(
     vlm = PrismaticVLM.from_pretrained(
         checkpoint, cfg["model_id"], vision, llm, arch_specifier=cfg["arch_specifier"]
     )
+    init_option_rows(vlm.llm_backbone.llm, tokenizer)
     if adapter:
         from peft import PeftModel
 
