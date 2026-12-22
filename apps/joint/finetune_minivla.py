@@ -12,6 +12,10 @@ task on a fixed validation subset, and the adapter is saved (``adapter/`` = late
 Pausing: progress (LoRA weights, optimizer, step, data position) is saved to ``state.pt`` every
 ``--save-every`` steps and when the run is stopped (Ctrl+C / kill), so it can be trained in
 sessions: rerun the same command with ``--resume``. ``--max-minutes`` limits one session.
+
+Input modes: ``--modality-mix 0.6,0.2,0.2`` trains on text+image / text / image examples in
+those proportions (``apps.joint.inputs``), and validation is then reported for every mode.
+Without it every example is text+image, as in earlier runs.
 """
 
 import argparse
@@ -24,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
+from apps.joint.inputs import BOTH, MODES, TEXT, ModalityMix
 from apps.joint.minivla import (
     MiniVLADataset,
     choose,
@@ -34,16 +39,20 @@ from apps.joint.minivla import (
 from core.embodied.records import load_image
 
 
-def validate(m, dataset: MiniVLADataset) -> dict[str, float]:
+def validate(m, dataset: MiniVLADataset, modes: tuple[str, ...] = (BOTH,)) -> dict[str, float]:
+    """Agreement per task (and per input mode when several); val/mean averages them all."""
     m.vlm.eval()
     hits, n = defaultdict(int), defaultdict(int)
     for rec in dataset.records:
-        option, _ = choose(
-            option_scores(m, rec.action_log, load_image(dataset.dir, rec)), len(rec.candidates)
-        )
-        n[rec.embodiment] += 1
-        hits[rec.embodiment] += int(option + 1 == rec.answer)
-    out = {f"val/{e}": hits[e] / n[e] for e in sorted(n)}
+        img = load_image(dataset.dir, rec)
+        for mode in modes:
+            if mode != TEXT and img is None:
+                continue
+            option, _ = choose(option_scores(m, rec.action_log, img, mode), len(rec.candidates))
+            key = rec.embodiment if len(modes) == 1 else f"{rec.embodiment}/{mode}"
+            n[key] += 1
+            hits[key] += int(option + 1 == rec.answer)
+    out = {f"val/{k}": hits[k] / n[k] for k in sorted(n)}
     out["val/mean"] = float(np.mean(list(out.values())))
     return out
 
@@ -65,6 +74,11 @@ def main() -> None:
     p.add_argument("--save-every", type=int, default=50)
     p.add_argument("--resume", action="store_true", help="continue from <out>/state.pt")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument(
+        "--modality-mix",
+        default=None,
+        help="fractions of text+image,text,image training examples, e.g. 0.6,0.2,0.2",
+    )
     args = p.parse_args()
 
     import torch
@@ -100,7 +114,12 @@ def main() -> None:
     m.vlm.to(m.device, dtype=torch.bfloat16)
     llm.print_trainable_parameters()
 
-    train = MiniVLADataset(m, args.records, "train", max_records=args.max_train_records)
+    mix = ModalityMix.parse(args.modality_mix)
+    val_modes = tuple(md for md in MODES if mix.weights.get(md, 0) > 0)
+    train = MiniVLADataset(
+        m, args.records, "train", max_records=args.max_train_records, seed=args.seed,
+        modality_mix=mix,
+    )  # fmt: skip
     val = MiniVLADataset(m, args.records, "val")
     by_task = defaultdict(list)
     for r in val.records:
@@ -138,7 +157,7 @@ def main() -> None:
         )
         write({"resumed_at_step": step, "total_minutes": round(past, 2)})
     else:
-        before = validate(m, val)
+        before = validate(m, val, val_modes)
         write({"step": 0, **before})
         step, pos, best, past = 0, 0, before["val/mean"], 0.0
 
@@ -202,7 +221,7 @@ def main() -> None:
                    "epoch": round(step * per_step / len(train), 3)}  # fmt: skip
             losses = []
             if step % args.eval_every == 0 or (done and not stop["now"]):
-                rec |= validate(m, val)
+                rec |= validate(m, val, val_modes)
                 if rec["val/mean"] > best:
                     best = rec["val/mean"]
                     llm.save_pretrained(out / "best")

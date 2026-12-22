@@ -11,6 +11,9 @@ Same task format as ``apps.joint.openvla``::
     prompt  Qwen chat turn with the action log  (numbered legal actions)
     answer  <|extra_{k-1}|> for option k, then <|im_end|>
 
+Input mode (``apps.joint.inputs``): "text", "image" or "text+image"; "auto" uses whatever the
+observation has. Text-only examples skip the vision encoders (Prismatic's unimodal path).
+
 The base model already reserves 256 ``<|extra_i|>`` tokens; options 1..16 use the first 16.
 Decoding is constrained to the listed options.
 
@@ -44,6 +47,7 @@ from typing import Any
 
 import numpy as np
 
+from apps.joint.inputs import AUTO, BOTH, TEXT, ModalityMix, render, resolve_mode
 from core.embodied.agent_policy import register_policy
 from core.embodied.records import DecisionRecord, load_image, read_records
 from core.embodied.types import Decision, Observation
@@ -74,9 +78,10 @@ def chat_prompt(action_log: str) -> str:
     )
 
 
-def encode_text(rec: DecisionRecord, tokenizer) -> tuple[list[int], list[int]]:
+def encode_text(rec: DecisionRecord, tokenizer, mode: str = BOTH) -> tuple[list[int], list[int]]:
     """input_ids / labels for one record: loss only on the option token and <|im_end|>."""
-    prompt = tokenizer(chat_prompt(rec.action_log), add_special_tokens=False).input_ids
+    prompt = tokenizer(chat_prompt(render(rec.action_log, mode)), add_special_tokens=False)
+    prompt = prompt.input_ids
     answer = tokenizer(option_token(rec.answer) + IM_END, add_special_tokens=False).input_ids
     ids = list(prompt) + list(answer)
     return ids, [IGNORE_INDEX] * len(prompt) + list(answer)
@@ -214,15 +219,24 @@ def load_minivla(
 # ------------------------------------------------------------------ inference
 
 
-def option_scores(m: MiniVLA, action_log: str, image: np.ndarray | None) -> np.ndarray:
-    """Logits of the 16 option tokens at the answer position."""
+def option_scores(
+    m: MiniVLA, action_log: str, image: np.ndarray | None, mode: str = AUTO
+) -> np.ndarray:
+    """Logits of the 16 option tokens at the answer position, in the given input mode."""
     import torch
 
-    ids = m.tokenizer(chat_prompt(action_log), add_special_tokens=False, return_tensors="pt")
-    ids = ids.input_ids.to(m.device)
+    mode = resolve_mode(mode, has_image=image is not None, has_text=bool(action_log.strip()))
+    text = chat_prompt(render(action_log, mode))
+    ids = m.tokenizer(text, add_special_tokens=False, return_tensors="pt").input_ids.to(m.device)
+    extra = {}
+    if mode == TEXT:  # empty multimodal_indices -> Prismatic runs the LLM alone, no patches
+        extra["multimodal_indices"] = torch.zeros(0, dtype=torch.long, device=m.device)
     with torch.inference_mode():
         out = m.vlm(
-            input_ids=ids, attention_mask=torch.ones_like(ids), pixel_values=m.pixels(image)
+            input_ids=ids,
+            attention_mask=torch.ones_like(ids),
+            pixel_values=m.pixels(image),
+            **extra,
         )
     return out.logits[0, -1, m.option_ids].float().cpu().numpy()
 
@@ -239,10 +253,19 @@ class JointMiniVLA:
 
     name = "joint_minivla"
 
-    def __init__(self, adapter: str | None = None, device: str = "auto", **kw: Any) -> None:
+    def __init__(
+        self,
+        adapter: str | None = None,
+        device: str = "auto",
+        input_mode: str = AUTO,
+        **kw: Any,
+    ) -> None:
         self.m = load_minivla(adapter=adapter, device=device, **kw)
+        self.input_mode = input_mode
         if adapter:
             self.name = f"joint_minivla[{Path(adapter).name}]"
+        if input_mode != AUTO:
+            self.name += f"[{input_mode}]"
 
     def reset(self) -> None:
         pass
@@ -252,13 +275,17 @@ class JointMiniVLA:
             raise ValueError("joint_minivla needs an observation with an action log")
         start = time.perf_counter()
         option, unlisted = choose(
-            option_scores(self.m, obs.action_log, obs.image), len(obs.actions)
+            option_scores(self.m, obs.action_log, obs.image, self.input_mode), len(obs.actions)
         )
         return Decision(
             int(obs.actions[option].action),
             illegal_attempt=unlisted,
             clamped=unlisted,
-            info={"option": option + 1, "latency_ms": 1000 * (time.perf_counter() - start)},
+            info={
+                "option": option + 1,
+                "input_mode": self.input_mode,
+                "latency_ms": 1000 * (time.perf_counter() - start),
+            },
         )
 
 
@@ -273,7 +300,11 @@ def make_joint_minivla(**cfg: Any) -> JointMiniVLA:
 
 
 class MiniVLADataset:
-    """Joint DecisionRecords of one split -> (input_ids, labels, pixel dict) examples."""
+    """Joint DecisionRecords of one split -> (input_ids, labels, pixel dict) examples.
+
+    ``modality_mix`` picks each example's input mode (text+image / text / image) at random,
+    so one adapter learns all three; the default is always text+image.
+    """
 
     def __init__(
         self,
@@ -283,8 +314,11 @@ class MiniVLADataset:
         embodiments: list[str] | None = None,
         max_records: int | None = None,
         seed: int = 0,
+        modality_mix: ModalityMix | None = None,
     ) -> None:
         self.m, self.dir = m, Path(records_dir)
+        self.mix = modality_mix or ModalityMix.parse(None)
+        self.rng = np.random.default_rng(seed + 1)
         recs = [
             r
             for r in read_records(records_dir, split)
@@ -302,16 +336,17 @@ class MiniVLADataset:
 
     def __getitem__(self, i: int) -> dict[str, Any]:
         import torch
-
-        rec = self.records[i]
-        ids, labels = encode_text(rec, self.m.tokenizer)
         from PIL import Image
 
+        rec = self.records[i]
         img = load_image(self.dir, rec)
+        mode = self.mix.sample(self.rng, has_image=img is not None)
+        ids, labels = encode_text(rec, self.m.tokenizer, mode)
         if img is None:
             img = np.full((224, 224, 3), 128, dtype=np.uint8)
         px = self.m.image_transform(Image.fromarray(img))
-        return {"input_ids": torch.tensor(ids), "labels": torch.tensor(labels), "pixels": px}
+        return {"input_ids": torch.tensor(ids), "labels": torch.tensor(labels), "pixels": px,
+                "has_image": mode != TEXT}  # fmt: skip
 
 
 def collate(batch: list[dict[str, Any]], pad_id: int) -> dict[str, Any]:
@@ -326,4 +361,8 @@ def collate(batch: list[dict[str, Any]], pad_id: int) -> dict[str, Any]:
     for i, b in enumerate(batch):
         mask[i, : len(b["input_ids"])] = True
     pixels = {k: torch.stack([b["pixels"][k] for b in batch]) for k in batch[0]["pixels"]}
-    return {"input_ids": ids, "labels": labels, "attention_mask": mask, "pixel_values": pixels}
+    out = {"input_ids": ids, "labels": labels, "attention_mask": mask, "pixel_values": pixels}
+    with_image = [i for i, b in enumerate(batch) if b.get("has_image", True)]
+    if len(with_image) < len(batch):  # text-only rows: Prismatic skips their patches
+        out["multimodal_indices"] = torch.tensor(with_image, dtype=torch.long)
+    return out
