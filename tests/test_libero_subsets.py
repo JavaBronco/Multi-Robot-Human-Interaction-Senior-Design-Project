@@ -12,6 +12,12 @@ def test_compose_tasks_are_six_libero10_tasks():
     assert set(COMPOSE) == set(ids)
 
 
+def test_compose_and_rest_cover_libero10_once():
+    suite, ids = SUBSETS["rest"]
+    assert suite == "libero_10"
+    assert sorted(ids + SUBSETS["compose"][1]) == list(range(10))
+
+
 def test_steps_are_the_twelve_distinct_libero90_parts():
     suite, ids = SUBSETS["steps"]
     assert suite == "libero_90" and ids == STEPS
@@ -39,3 +45,19 @@ def test_step_tracker_switches_only_after_the_goal_holds():
     assert t.current == 1 and t.step1_done_at == 6
     t.update(7, False, True)  # step 1 undone later: still on step 2, first time kept
     assert t.current == 1 and t.step1_done_at == 6 and t.step2_ever
+
+
+def test_median_move_beats_a_lone_peak_at_zero():
+    import torch
+
+    from apps.libero.eval_libero import MedianMove
+
+    # five movement bins at ids 10..14; bin 12 is the single likeliest, most mass is on 13 and 14
+    scores = torch.full((1, 20), -20.0)
+    scores[0, 10:15] = torch.tensor([0.01, 0.01, 0.38, 0.30, 0.30]).log()
+    scores[0, 3] = 5.0  # a non-movement token must never be chosen
+    pick = MedianMove(10, 5)
+    chosen = [int(pick(None, scores).argmax(-1)) for _ in range(8)]
+    assert chosen[:6] == [13] * 6  # the six arm values: median
+    assert chosen[6] == 12  # gripper: likeliest
+    assert chosen[7] == 13  # the next action starts over

@@ -5,6 +5,8 @@ tasks in the same scene. A model trained on LIBERO-90 has seen each step alone b
 combined instruction, so a failure can come from sequencing / memory or from the wording; the
 `--switch-instructions` control in eval_libero separates the two.
 
+Subset "rest": the other 4 LIBERO-10 tasks, so that compose + rest is the full suite.
+
 Subset B, "steps": the 12 LIBERO-90 single-step tasks those 6 are made of (the control).
 """
 
@@ -20,6 +22,8 @@ COMPOSE: dict[int, tuple[str, int, int]] = {
     7: ("LR1: alphabet soup + cream cheese box -> basket", 46, 47),
 }
 STEPS: list[int] = sorted({i for _, a, b in COMPOSE.values() for i in (a, b)})
+
+REST: list[int] = [1, 5, 8, 9]  # the LIBERO-10 tasks not in COMPOSE
 
 # Stanford's max episode lengths (longest training demo + margin)
 MAX_STEPS = {"libero_spatial": 220, "libero_object": 280, "libero_goal": 300,
@@ -53,4 +57,5 @@ class StepTracker:
 SUBSETS: dict[str, tuple[str, list[int]]] = {
     "compose": ("libero_10", sorted(COMPOSE)),
     "steps": ("libero_90", STEPS),
+    "rest": ("libero_10", REST),
 }

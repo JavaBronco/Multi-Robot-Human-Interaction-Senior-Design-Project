@@ -71,6 +71,7 @@ class Episode:
     instruction: str
     actions: np.ndarray  # (T, 7), gripper already 1 = open, 0 = close
     frames: np.ndarray  # (T, 2) byte offset and length of each camera JPEG in `path`
+    states: np.ndarray | None = None  # (T, 8) arm position, rotation vector, two finger positions
 
     def __len__(self) -> int:
         return len(self.actions)
@@ -124,7 +125,11 @@ def _episode(path: Path, base: int, b: memoryview) -> Episode:
     if len(frames) != len(actions):
         raise ValueError(f"{path}: {len(frames)} frames but {len(actions)} actions")
     s, e = ex["steps/language_instruction"][1][0]
-    return Episode(path, bytes(b[s:e]).decode(), actions, frames)
+    states = None
+    if "steps/observation/state" in ex:
+        spans = ex["steps/observation/state"][1]
+        states = np.concatenate([np.frombuffer(b[i:j], "<f4") for i, j in spans]).reshape(-1, 8)
+    return Episode(path, bytes(b[s:e]).decode(), actions, frames, states)
 
 
 def normalize(actions: np.ndarray, stats: dict) -> np.ndarray:

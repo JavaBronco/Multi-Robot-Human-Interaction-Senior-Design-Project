@@ -78,11 +78,14 @@ def chat_prompt(action_log: str) -> str:
     )
 
 
-def encode_text(rec: DecisionRecord, tokenizer, mode: str = BOTH) -> tuple[list[int], list[int]]:
+def encode_text(
+    rec: DecisionRecord, tokenizer, mode: str = BOTH, answers: list[str] | None = None
+) -> tuple[list[int], list[int]]:
     """input_ids / labels for one record: loss only on the option token and <|im_end|>."""
+    token = answers[rec.answer - 1] if answers else option_token(rec.answer)
     prompt = tokenizer(chat_prompt(render(rec.action_log, mode)), add_special_tokens=False)
     prompt = prompt.input_ids
-    answer = tokenizer(option_token(rec.answer) + IM_END, add_special_tokens=False).input_ids
+    answer = tokenizer(token + IM_END, add_special_tokens=False).input_ids
     ids = list(prompt) + list(answer)
     return ids, [IGNORE_INDEX] * len(prompt) + list(answer)
 
@@ -137,6 +140,8 @@ class MiniVLA:
     image_transform: Any
     device: str
     option_ids: list[int]
+    answers: list[str] | None = None  # answer token per option; None = <|extra_k|>
+    dtype: Any = None  # model precision; None = bfloat16
 
     def pixels(self, image: np.ndarray | None) -> dict:
         """Image -> {"dino": (1,3,224,224), "siglip": ...} on the device."""
@@ -146,7 +151,8 @@ class MiniVLA:
         if image is None:
             image = np.full((224, 224, 3), 128, dtype=np.uint8)
         px = self.image_transform(Image.fromarray(image))
-        return {k: v[None].to(self.device, torch.bfloat16) for k, v in px.items()}
+        dtype = self.dtype or torch.bfloat16
+        return {k: v[None].to(self.device, dtype) for k, v in px.items()}
 
 
 OPTION_SEEDS = "ABCDEFGHIJKLMNOP"  # one distinct ordinary token per option
@@ -176,8 +182,18 @@ def load_minivla(
     adapter: str | None = None,
     device: str = "auto",
     local_files_only: bool = True,
+    base: str = "vlm",
 ) -> MiniVLA:
-    """Build MiniVLA (vision + Qwen + projector), optionally with our LoRA adapter."""
+    """Build MiniVLA (vision + Qwen + projector), optionally with our LoRA adapter.
+
+    ``base="vlm"`` is the plain vision-language model. ``base="libero90"`` is the unified model:
+    Stanford's LIBERO-90 weights stay frozen and drive the robot arm, and the adapter adds battles
+    (``arm_weights`` switches it off for LIBERO).
+    """
+    if base == "libero90":
+        return _load_on_libero90(adapter, device)
+    if base != "vlm":
+        raise ValueError(f"unknown base {base!r}")
     import json
 
     import torch
@@ -216,7 +232,42 @@ def load_minivla(
     return MiniVLA(vlm, tokenizer, transform, device, option_ids)
 
 
+def _load_on_libero90(adapter: str | None, device: str) -> MiniVLA:
+    """LIBERO-90 weights + optional battle adapter. Options are answered with the letters A..P:
+    the <|extra_k|> tokens used elsewhere are this checkpoint's arm-action tokens."""
+    import torch
+
+    from apps.libero.eval_libero import load_libero_vla
+
+    vla, device, _ = load_libero_vla(device, "bfloat16")
+    if adapter:
+        from peft import PeftModel
+
+        llm = PeftModel.from_pretrained(vla.llm_backbone.llm, adapter)
+        vla.llm_backbone.llm = llm.to(device, dtype=torch.bfloat16).eval()
+    tok = vla.llm_backbone.tokenizer
+    letters = list(OPTION_SEEDS)
+    return MiniVLA(vla, tok, vla.vision_backbone.get_image_transform(), device,
+                   tok.convert_tokens_to_ids(letters), letters)  # fmt: skip
+
+
+def arm_weights(m: MiniVLA):
+    """Context manager: the exact LIBERO-90 weights, with the battle adapter switched off."""
+    from contextlib import nullcontext
+
+    llm = m.vlm.llm_backbone.llm
+    return llm.disable_adapter() if hasattr(llm, "disable_adapter") else nullcontext()
+
+
 # ------------------------------------------------------------------ inference
+
+
+# Text is padded to a multiple of this, so a Mac compiles a few GPU graphs, not one per length.
+PAD_TO = 64
+
+
+def padded_length(n: int) -> int:
+    return -(-n // PAD_TO) * PAD_TO
 
 
 def option_scores(
@@ -227,18 +278,23 @@ def option_scores(
 
     mode = resolve_mode(mode, has_image=image is not None, has_text=bool(action_log.strip()))
     text = chat_prompt(render(action_log, mode))
-    ids = m.tokenizer(text, add_special_tokens=False, return_tensors="pt").input_ids.to(m.device)
+    ids = m.tokenizer(text, add_special_tokens=False, return_tensors="pt").input_ids
+    n = ids.shape[1]
+    pad = padded_length(n) - n
+    mask = torch.nn.functional.pad(torch.ones_like(ids), (0, pad)).to(m.device)
+    ids = torch.nn.functional.pad(ids, (0, pad), value=m.tokenizer.pad_token_id).to(m.device)
     extra = {}
     if mode == TEXT:  # empty multimodal_indices -> Prismatic runs the LLM alone, no patches
         extra["multimodal_indices"] = torch.zeros(0, dtype=torch.long, device=m.device)
     with torch.inference_mode():
         out = m.vlm(
             input_ids=ids,
-            attention_mask=torch.ones_like(ids),
+            attention_mask=mask,
             pixel_values=m.pixels(image),
             **extra,
         )
-    return out.logits[0, -1, m.option_ids].float().cpu().numpy()
+    last = out.logits.shape[1] - 1 - pad  # padding is on the right, after the answer position
+    return out.logits[0, last, m.option_ids].float().cpu().numpy()
 
 
 def choose(scores: np.ndarray, n_options: int) -> tuple[int, bool]:
@@ -341,7 +397,7 @@ class MiniVLADataset:
         rec = self.records[i]
         img = load_image(self.dir, rec)
         mode = self.mix.sample(self.rng, has_image=img is not None)
-        ids, labels = encode_text(rec, self.m.tokenizer, mode)
+        ids, labels = encode_text(rec, self.m.tokenizer, mode, self.m.answers)
         if img is None:
             img = np.full((224, 224, 3), 128, dtype=np.uint8)
         px = self.m.image_transform(Image.fromarray(img))
@@ -357,6 +413,9 @@ def collate(batch: list[dict[str, Any]], pad_id: int) -> dict[str, Any]:
     labels = pad_sequence(
         [b["labels"] for b in batch], batch_first=True, padding_value=IGNORE_INDEX
     )
+    pad = padded_length(ids.shape[1]) - ids.shape[1]
+    ids = torch.nn.functional.pad(ids, (0, pad), value=pad_id)
+    labels = torch.nn.functional.pad(labels, (0, pad), value=IGNORE_INDEX)
     mask = torch.zeros_like(ids, dtype=torch.bool)
     for i, b in enumerate(batch):
         mask[i, : len(b["input_ids"])] = True

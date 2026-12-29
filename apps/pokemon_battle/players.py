@@ -11,16 +11,18 @@ instantiates players from a class registry.
 """
 
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Any
 
 from apps.pokemon_battle import N_ACTIONS
 from apps.pokemon_battle.action_log import battle_observation
+from apps.pokemon_battle.memory import worth_trying
 from apps.pokemon_battle.render import BattleRenderer
 from apps.pokemon_battle.sim_path import use_sim
 from apps.pokemon_battle.snapshot import action_to_order, legal_mask, order_to_action, snapshot
 from core.embodied.agent_policy import AgentPolicy, check_decision
+from core.embodied.context import EpisodeContext
 from core.embodied.records import RecordWriter, make_record
 
 use_sim()
@@ -35,6 +37,8 @@ class DecisionStats:
     clamped: int = 0
     fallback: int = 0  # prompts with no mappable legal action (e.g. forced Struggle/recharge)
     latency_ms: list[float] = field(default_factory=list)
+    outcomes: Counter = field(default_factory=Counter)  # what each choice led to (memory's view)
+    removed: int = 0  # options the memory left out
 
 
 class PolicyPlayer(Player):
@@ -43,9 +47,16 @@ class PolicyPlayer(Player):
     policy: AgentPolicy
     renderer: BattleRenderer | None
     stats: DecisionStats
+    use_memory: bool = False
 
     @classmethod
-    def bound(cls, policy: AgentPolicy, use_image: bool = True, image_size: int = 224):
+    def bound(
+        cls,
+        policy: AgentPolicy,
+        use_image: bool = True,
+        image_size: int = 224,
+        use_memory: bool = False,
+    ):
         return type(
             f"PolicyPlayer_{policy.name}",
             (cls,),
@@ -53,12 +64,14 @@ class PolicyPlayer(Player):
                 "policy": policy,
                 "renderer": BattleRenderer(image_size) if use_image else None,
                 "stats": DecisionStats(),
+                "use_memory": use_memory,
             },
         )
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._history: dict[str, deque[str]] = {}
+        self._context: dict[str, EpisodeContext] = {}
 
     def choose_move(self, battle):
         snap = snapshot(battle)
@@ -67,6 +80,15 @@ class PolicyPlayer(Player):
             return self.choose_default_move()
         hist = self._history.setdefault(battle.battle_tag, deque(maxlen=3))
         image = self.renderer.render(snap) if self.renderer else None
+        # The memory always watches, so runs with it off can be compared; it only acts when on.
+        ctx = self._context.setdefault(battle.battle_tag, EpisodeContext("pokemon_battle"))
+        seen = ctx.memory.totals.copy()
+        filtered = worth_trying(ctx, snap)
+        self.stats.outcomes += ctx.memory.totals - seen
+        full, removed = snap, len(snap["legal"]) - len(filtered["legal"])
+        if self.use_memory:
+            snap = filtered
+            self.stats.removed += removed
         obs = battle_observation(snap, image, tuple(hist))
         mask = legal_mask(snap)
         t0 = time.perf_counter()
@@ -78,6 +100,7 @@ class PolicyPlayer(Player):
         self.stats.clamped += d.clamped
         name = next(c.name for c in obs.actions if c.action == d.action)
         hist.append(f"turn {snap['turn']}: {name}")
+        ctx.chose(full, name)
         return action_to_order(battle, d.action)
 
 

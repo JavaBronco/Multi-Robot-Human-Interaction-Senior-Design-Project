@@ -39,11 +39,21 @@ from apps.joint.minivla import (
 from core.embodied.records import load_image
 
 
+def free_cached_memory(device: str) -> None:
+    """Return unused GPU memory. On a Mac the cache grows with every new text length and swaps."""
+    if str(device).startswith("mps"):
+        import torch
+
+        torch.mps.empty_cache()
+
+
 def validate(m, dataset: MiniVLADataset, modes: tuple[str, ...] = (BOTH,)) -> dict[str, float]:
     """Agreement per task (and per input mode when several); val/mean averages them all."""
     m.vlm.eval()
     hits, n = defaultdict(int), defaultdict(int)
-    for rec in dataset.records:
+    for i, rec in enumerate(dataset.records):
+        if i % 8 == 0:
+            free_cached_memory(m.device)
         img = load_image(dataset.dir, rec)
         for mode in modes:
             if mode != TEXT and img is None:
@@ -62,6 +72,9 @@ def main() -> None:
     p.add_argument("--records", default="data/joint")
     p.add_argument("--out", default="runs/joint_minivla_lora")
     p.add_argument("--device", default="auto")
+    p.add_argument("--base", default="vlm", choices=["vlm", "libero90"],
+                   help="libero90: add battles on top of the LIBERO-90 robot weights")  # fmt: skip
+    p.add_argument("--tasks", nargs="+", default=None, help="embodiments to train on (all)")
     p.add_argument("--rank", type=int, default=32)
     p.add_argument("--lr", type=float, default=2e-4)
     p.add_argument("--batch", type=int, default=1)
@@ -99,7 +112,8 @@ def main() -> None:
     if not args.resume:
         (out / "args.json").write_text(json.dumps(vars(args), indent=2))
 
-    m = load_minivla(device=args.device)
+    m = load_minivla(device=args.device, base=args.base)
+    m.vlm.requires_grad_(False)
     llm = get_peft_model(
         m.vlm.llm_backbone.llm,
         LoraConfig(
@@ -118,9 +132,9 @@ def main() -> None:
     val_modes = tuple(md for md in MODES if mix.weights.get(md, 0) > 0)
     train = MiniVLADataset(
         m, args.records, "train", max_records=args.max_train_records, seed=args.seed,
-        modality_mix=mix,
+        modality_mix=mix, embodiments=args.tasks,
     )  # fmt: skip
-    val = MiniVLADataset(m, args.records, "val")
+    val = MiniVLADataset(m, args.records, "val", embodiments=args.tasks)
     by_task = defaultdict(list)
     for r in val.records:
         by_task[r.embodiment].append(r)
@@ -208,6 +222,7 @@ def main() -> None:
                 continue
             optim.step()
             optim.zero_grad()
+            free_cached_memory(m.device)
             step += 1
             pos = offset + i + args.batch + epoch * len(train)
             minutes = (time.time() - start) / 60

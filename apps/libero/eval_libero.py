@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+from apps.libero.self_context import SelfContext
 from apps.libero.subsets import COMPOSE, MAX_STEPS, SUBSETS, WAIT_STEPS, StepTracker
 
 REPO = "Stanford-ILIAD/minivla-libero90-prismatic"
@@ -70,7 +71,33 @@ def load_libero_vla(device: str, precision: str = "auto", adapter: str | None = 
     return vla, device, dtype
 
 
-def predict(vla, device: str, dtype, image: np.ndarray, instruction: str) -> np.ndarray:
+class MedianMove:
+    """Logits processor: for the six arm values, choose the median of the predicted distribution
+    over movement bins instead of the likeliest single bin; the gripper keeps the likeliest.
+
+    17-43% of demonstrated values per dimension are exactly 0, so "no movement" can be the likeliest
+    single bin while most of the probability is on moving. Taking the top bin then freezes the arm.
+    """
+
+    def __init__(self, first_id: int, n_bins: int):
+        self.first, self.n, self.calls = first_id, n_bins, 0
+
+    def __call__(self, input_ids, scores):
+        import torch
+
+        bins = scores[:, self.first : self.first + self.n]
+        if self.calls % 7 == 6:
+            pick = bins.argmax(-1)
+        else:
+            pick = (bins.float().softmax(-1).cumsum(-1) < 0.5).sum(-1).clamp(max=self.n - 1)
+        self.calls += 1
+        out = torch.full_like(scores, float("-inf"))
+        return out.scatter(1, (self.first + pick)[:, None], 0.0)
+
+
+def predict(
+    vla, device: str, dtype, image: np.ndarray, instruction: str, decode: str = "top"
+) -> np.ndarray:
     """One 7-D action. Inputs are cast to the model dtype instead of using CUDA autocast."""
     import torch
     from PIL import Image
@@ -85,15 +112,43 @@ def predict(vla, device: str, dtype, image: np.ndarray, instruction: str) -> np.
     tok = vla.llm_backbone.tokenizer
     ids = tok(builder.get_prompt(), truncation=True, return_tensors="pt").input_ids.to(device)
     n = vla.get_action_dim(UNNORM_KEY)
+    extra = {}
+    if decode == "median":
+        at = vla.action_tokenizer
+        first = at.action_token_begin_idx + 1
+        extra["logits_processor"] = [MedianMove(first, at.action_token_end_idx - first)]
     with torch.inference_mode():
         out = super(PrismaticVLM, vla).generate(  # GenerationMixin, as in their predict_action
-            input_ids=ids, pixel_values=pixels, max_new_tokens=n, do_sample=False
+            input_ids=ids, pixel_values=pixels, max_new_tokens=n, do_sample=False, **extra
         )
     norm = vla.action_tokenizer.decode_token_ids_to_actions(out[0, -n:].cpu().numpy())
     stats = vla.get_action_stats(UNNORM_KEY)
     hi, lo = np.array(stats["q99"]), np.array(stats["q01"])
     mask = np.array(stats.get("mask", np.ones_like(lo, dtype=bool)))
     return np.where(mask, 0.5 * (norm + 1) * (hi - lo) + lo, norm)
+
+
+class Recorder:
+    """Saves what the model saw (mp4) and where the arm and objects were (npz) at every step."""
+
+    def __init__(self):
+        self.frames, self.rows = [], []
+
+    def add(self, obs: dict, action: np.ndarray) -> None:
+        self.frames.append(libero_image(obs))
+        objects = {k: obs[k] for k in obs if k.endswith("_pos") and not k.startswith("robot0")}
+        self.rows.append({"arm": obs["robot0_eef_pos"], "fingers": obs["robot0_gripper_qpos"],
+                          "action": action, **objects})  # fmt: skip
+
+    def save(self, stem: Path) -> None:
+        import cv2
+
+        size = (RESOLUTION, RESOLUTION)
+        video = cv2.VideoWriter(f"{stem}.mp4", cv2.VideoWriter_fourcc(*"avc1"), 20, size)
+        for f in self.frames:
+            video.write(cv2.cvtColor(f, cv2.COLOR_RGB2BGR))
+        video.release()
+        np.savez(f"{stem}.npz", **{k: np.array([r[k] for r in self.rows]) for k in self.rows[0]})
 
 
 def step_goals(suites, step_ids: tuple[int, int]) -> tuple[list[str], list[list]]:
@@ -133,10 +188,14 @@ def reset_arm(env, pose: np.ndarray) -> dict:
 
 
 def run_episode(env, init_state, vla, device, dtype, instruction: str, max_steps: int,
-                steps_info=None, switch=False, arm_reset=False) -> dict:  # fmt: skip
+                steps_info=None, switch=False, arm_reset=False,
+                recorder: Recorder | None = None, context: str = "off",
+                decode: str = "top") -> dict:  # fmt: skip
     """One attempt. `steps_info` (from step_goals) logs per-step progress on two-step tasks; with
     `switch` the model gets step 1's instruction, then step 2's once step 1 is done;
-    with `arm_reset` the arm also returns to its starting pose at that moment."""
+    with `arm_reset` the arm also returns to its starting pose at that moment.
+    With `context` the policy builds its own (apps.libero.self_context); recovery moves use up the
+    same step limit."""
     tracker = StepTracker() if steps_info else None
     env.reset()
     obs = env.set_init_state(init_state)
@@ -144,12 +203,22 @@ def run_episode(env, init_state, vla, device, dtype, instruction: str, max_steps
     for _ in range(WAIT_STEPS):
         obs, *_ = env.step(DUMMY_ACTION)
     home, kept = arm_pose(env), None  # kept: is step 1 still done after the arm reset?
+    ctx = SelfContext(instruction, obs, context) if context != "off" else None
     while steps < max_steps:
         if switch:
             instruction = steps_info[0][tracker.current]
-        action = env_gripper(predict(vla, device, dtype, libero_image(obs), instruction))
+        action = ctx.recovery(obs) if ctx else None
+        recovering = action is not None
+        if not recovering:
+            text = ctx.instruction if ctx else instruction
+            move = predict(vla, device, dtype, libero_image(obs), text, decode)
+            action = env_gripper(move)
+        if recorder:
+            recorder.add(obs, action)
         obs, _, done, _ = env.step(action.tolist())
         steps += 1
+        if ctx:
+            ctx.update(obs, action, recovering)
         if tracker:
             ok = [all(env.env._eval_predicate(g) for g in goal) for goal in steps_info[1]]
             tracker.update(steps, *ok)
@@ -160,6 +229,9 @@ def run_episode(env, init_state, vla, device, dtype, instruction: str, max_steps
             success = True
             break
     r = {"success": success, "steps": steps, "seconds": round(time.perf_counter() - t0, 1)}
+    if ctx:
+        r |= {"context": context, "events": dict(ctx.memory.totals),
+              "first_stuck": ctx.first_stuck}  # fmt: skip
     if tracker:
         r |= {"step1_done_at": tracker.step1_done_at, "step2_ever": tracker.step2_ever,
               "switched": switch, "arm_reset": arm_reset, "step1_kept": kept}  # fmt: skip
@@ -172,6 +244,7 @@ def main() -> None:
     )
     p.add_argument("--subset", nargs="+", default=["compose", "steps"], choices=sorted(SUBSETS))
     p.add_argument("--trials", type=int, default=1, help="trials per task (LIBERO standard: 50)")
+    p.add_argument("--first-trial", type=int, default=0, help="index of the first start state")
     p.add_argument("--device", default="auto")
     p.add_argument("--out", default=None)
     p.add_argument("--max-steps", type=int, default=None, help="override the per-suite limit")
@@ -179,12 +252,20 @@ def main() -> None:
                    help="model precision (auto: bfloat16 on GPU, float32 on CPU)")  # fmt: skip
     p.add_argument("--task-ids", type=int, nargs="+", default=None,
                    help="only these task ids from the chosen subsets")  # fmt: skip
+    p.add_argument("--record", action="store_true", help="save a video and arm trace per attempt")
+    p.add_argument("--context", default="off",
+                   choices=["off", "retry", "memory", "varied", "goal"],
+                   help="self-built context (see apps.libero.self_context)")  # fmt: skip
     p.add_argument("--adapter", default=None, help="LoRA folder from apps.libero.finetune")
+    p.add_argument("--decode", default="top", choices=["top", "median"],
+                   help="how to read an arm move from the model (see MedianMove)")  # fmt: skip
     p.add_argument("--switch-instructions", action="store_true",
                    help="two-step tasks: step 1's instruction, then step 2's")  # fmt: skip
     p.add_argument("--reset-arm", action="store_true",
                    help="with --switch-instructions: arm to start pose after step 1")  # fmt: skip
     args = p.parse_args()
+    if args.context != "off" and args.switch_instructions:
+        p.error("--context builds its own steps; do not combine it with --switch-instructions")
     if args.reset_arm and not args.switch_instructions:
         p.error("--reset-arm needs --switch-instructions")
     if args.switch_instructions and args.subset != ["compose"]:
@@ -216,10 +297,14 @@ def main() -> None:
                 env.seed(0)  # as Stanford: the seed affects object placement
                 inits = suite.get_task_init_states(tid)
                 info = step_goals(suites, COMPOSE[tid][1:]) if subset == "compose" else None
-                for trial in range(args.trials):
+                for trial in range(args.first_trial, args.first_trial + args.trials):
+                    rec = Recorder() if args.record else None
                     r = run_episode(env, inits[trial], vla, device, dtype, task.language,
                                     args.max_steps or MAX_STEPS[suite_name],
-                                    info, args.switch_instructions, args.reset_arm)  # fmt: skip
+                                    info, args.switch_instructions, args.reset_arm,
+                                    rec, args.context, args.decode)  # fmt: skip
+                    if rec:
+                        rec.save(out / f"{subset}_{tid}_trial{trial}")
                     r |= {"subset": subset, "suite": suite_name, "task_id": tid,
                           "task": task.language, "trial": trial}  # fmt: skip
                     results.append(r)

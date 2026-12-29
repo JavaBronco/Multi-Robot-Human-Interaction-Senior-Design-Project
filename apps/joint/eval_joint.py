@@ -104,7 +104,12 @@ def rover_missions(
 
 
 def battles(
-    policy: AgentPolicy, n: int, split: str = "test", use_image: bool = True, port: int = 8000
+    policy: AgentPolicy,
+    n: int,
+    split: str = "test",
+    use_image: bool = True,
+    port: int = 8000,
+    use_memory: bool = False,
 ) -> dict[str, Any]:
     import socket
 
@@ -115,7 +120,7 @@ def battles(
     from apps.pokemon_battle.battles import run, summarize
     from apps.pokemon_battle.players import PolicyPlayer
 
-    player = PolicyPlayer.bound(policy, use_image=use_image)
+    player = PolicyPlayer.bound(policy, use_image=use_image, use_memory=use_memory)
     out = summarize(run(player, split, n, port=port))
     st = player.stats
     out.update(
@@ -123,6 +128,8 @@ def battles(
         illegal_attempts=st.illegal_attempts / max(st.decisions, 1),
         ms_per_decision=float(np.mean(st.latency_ms)) if st.latency_ms else 0.0,
         fallback_prompts=st.fallback,
+        outcomes=dict(st.outcomes),
+        options_removed_by_memory=st.removed,
     )
     return out
 
@@ -199,6 +206,7 @@ def main() -> None:
         "--missions", nargs="+", default=["survey", "spread", "regroup", "retask", "breakdown"]
     )
     ap.add_argument("--battles", type=int, default=30)
+    ap.add_argument("--memory", action="store_true", help="battles: use the shared memory")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
@@ -217,7 +225,9 @@ def main() -> None:
             r["rover"] = rover_missions(policy, args.episodes, tuple(args.missions))
             print(name, "rover", {m: round(v.get("success", 0), 3) for m, v in r["rover"].items()})
         if args.battles:
-            r["battles"] = battles(policy, args.battles, port=args.port)
+            r["battles"] = battles(
+                policy, args.battles, port=args.port, use_memory=args.memory
+            )
             print(name, "battles", r["battles"])
         results[name] = r
 

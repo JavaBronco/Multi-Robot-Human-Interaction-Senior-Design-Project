@@ -63,3 +63,13 @@ def test_choose_is_constrained_to_listed_options():
     s[7], s[2] = 5.0, 1.0
     assert choose(s, 4) == (2, True)
     assert choose(s, 9) == (7, False)
+
+
+def test_unified_base_answers_with_letters_not_arm_action_tokens():
+    class Tok:
+        def __call__(self, text, add_special_tokens=False):
+            return type("E", (), {"input_ids": [text]})
+
+    ids, labels = encode_text(rec(answer=3), Tok(), answers=list("ABCDEFGHIJKLMNOP"))
+    assert ids[-1] == "C<|im_end|>" and labels[-1] == ids[-1]
+    assert encode_text(rec(answer=3), Tok())[0][-1] == "<|extra_2|><|im_end|>"

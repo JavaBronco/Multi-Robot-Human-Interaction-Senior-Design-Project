@@ -28,8 +28,8 @@ Build **one new model** that controls three kinds of agents:
 We evaluate on **LIBERO**, the standard robot-manipulation benchmark, so our model can be compared
 with published VLA models on established data instead of only on data we generated ourselves.
 
-- **Floor:** MiniVLA. It is listed at 86.0% on LIBERO-90 in the FLOWER comparison table, and we
-  rerun its released checkpoint `Stanford-ILIAD/minivla-libero90-prismatic` ourselves.
+- **Floor:** MiniVLA, single frame. Stanford reports 61.4% on LIBERO-90 for this variant (the 86.0%
+  in the FLOWER table is not this variant), and we rerun its released checkpoint `Stanford-ILIAD/minivla-libero90-prismatic` ourselves.
 - **Reference points:** OpenVLA (7B; LIBERO-Long 53.7%) and FLOWER (~950M; LIBERO-90 94.7%,
   LIBERO-Long 94.9%), taken from the FLOWER project page.
 - **Our contribution:** context processing. Current VLAs decide from the current image and the
@@ -139,9 +139,11 @@ Event(step: int, actor: str, kind: str, target: str | None, detail: dict, salien
 What is reused and what is new:
 - **Reused:** the layer design, budgeting, priority ranking and action-aware retrieval. We will ask
   the Pokémon team before importing code; their Pokémon-specific feature code stays in their repo.
-- **New:** the domain-neutral event schema, and visual keyframe events for LIBERO. No public VLA has
-  this kind of layered, relevance-ranked episode memory, and MiniVLA's own history is the last 2
-  frames. This is the paper's contribution.
+- **New:** the domain-neutral event schema, and visual keyframe events for LIBERO. **Correction
+  (2026-12-22):** an earlier draft said no public VLA has this kind of memory. That is wrong:
+  MemoryVLA (arXiv 2508.19236), HELM (2604.18791) and KeyMemVLA (2611.32081) all add episode
+  memory, and the first two report LIBERO-Long results. The paper cannot claim memory for VLAs as new; the claim has to be
+  narrower (one event memory shared across domains), and these are required related work.
 - **Ablation ladder:** state only → + recent window → + prioritized memory → + ordered history →
   + action-aware retrieval, the same order the Pokémon versions use.
 
@@ -259,7 +261,7 @@ trials per task on A + B is up to about 9 hours.
 **First floor run (2026-12-20, 1 trial per task, `runs/libero_floor_t1`):** compose 0/6, steps 6/12.
 Steps solved: moka pot on stove, turn on stove, close bottom drawer, white mug left plate,
 yellow-white mug right plate, white mug on plate. All 5 pick-into-basket steps failed, as did bowl
-into drawer and pudding right of plate. 6/12 is below the 86% MiniVLA reports on LIBERO-90; with one
+into drawer and pudding right of plate. 6/12 is one attempt per task (see the 5-trial result and correction below); with one
 trial per task that may be noise or a difference in our setup (Mac/MPS, bf16), not yet known.
 
 **Precision check (2026-12-21, `runs/libero_fp32_check`):** the same model in float32, same start
@@ -287,13 +289,13 @@ still failed. float32 runs at the same speed (about 0.52–0.58 s per step), so 
 
 - **Same start states as the bf16 run (trial 0):** float32 solved 8/12 against bf16's 6/12. It
   gained bowl into drawer and tomato sauce into basket, and lost nothing.
-- **Against the published 86%:** still well below, even at the top of the range. The 86% is the
-  average over all 90 tasks; our 12 were picked because they make up LIBERO-Long tasks, not as a
-  random sample, and grasping small objects into the basket is the weakest group (10/20). Stanford
-  also evaluated on NVIDIA GPUs. We don't yet know how much of the gap is task choice and how much
-  is our Mac setup; running a few random LIBERO-90 tasks would separate the two.
-- **For the paper:** the floor we compare against is this measured number on our own setup (62% on
-  B), not the published 86%, so the context module is tested under identical conditions.
+- **Against the published score: it matches (corrected 2026-12-28).** Stanford reports **61.4%** on
+  LIBERO-90 for this exact variant (one frame, plain action bins;
+  https://ai.stanford.edu/blog/minivla/). Our 62% on 12 of those tasks agrees, so our Mac setup
+  reproduces their model. The 86.0% used earlier in this document comes from the FLOWER table and is
+  not this variant's score. Stanford's own better variants (action chunks, history, wrist camera)
+  reach 77-82%.
+- **For the paper:** compare against this measured floor (62% on B) and cite 61.4%, not 86%.
 
 **Floor on subset A, 5 trials per task, float32 (2026-12-21, `runs/libero_compose_t5_fp32`): 0/30
 (95% range 0-11%).** Every attempt ran the full 520 steps. About 2.6 hours.
@@ -357,14 +359,158 @@ gripper are put back in their start pose; no object is moved, and step 1 stayed 
 - **Consequence:** training must include the transition between steps (LIBERO-Long demos contain
   it). Compare context on vs off under that same training.
 
+**What failure looks like (2026-12-22, `runs/libero_failures_video`, 6 recorded failures):** in all
+6, the arm stops making progress and stays stuck until the step limit. None recovered. Two kinds:
+
+| Kind | Attempts | What happens |
+|---|---|---|
+| **Parked** (commands about 0) | cream cheese -> basket; stove -> moka pot; soup -> cream cheese | The arm holds still. Cream cheese: grasped and carried to the basket, never released. The other two: step 1 done, then the arm never sets off for step 2 |
+| **Jammed** (keeps commanding motion, arm does not move) | soup -> basket; pudding; bowl -> close drawer | Soup and pudding: gripper comes down 7-8 cm from the object and keeps pushing at table height. Bowl: arm wedged by the open drawer |
+
+- **Likely mechanism (inference):** the floor sees one frame and decodes greedily, so an unchanged
+  view gives nearly the same action again. For the parked handoffs, LIBERO-90 demos end when a step
+  is done, so "done" may have been learned as "stay still".
+- **For the design:** a policy that cannot see that it has been stuck has no signal to change its
+  behaviour, which is a direct use for attempt memory (time without motion, last grasp result).
+- **Required baseline:** a simple unstick rule (no motion for 20 steps -> sample actions or back
+  off) may fix part of this with no learning. Memory has to beat it.
+- Six chosen failures show the failure mode, not how often each kind occurs.
+
+**Self-built episode memory on subset A (2026-12-28, `runs/libero_compose_t5_fp32_memory`): 12/30
+(40%, 95% range 25-58%), against 0/30 for the floor.** Same weights, start states, precision and
+520-step limit; no training. Rules were fixed before the run (`runs/frozen_context_v1`), after
+development on other start states (trial 5). It uses the robot's own sensors and the instruction
+text, not the simulator's goal checks.
+
+| Two-step task | Floor | + memory | Step 1 done (memory run) |
+|---|---|---|---|
+| K4: bowl in bottom drawer + close it | 0/5 | 3/5 | 5/5 |
+| K3: turn on stove + moka pot on it | 0/5 | 2/5 | 5/5 |
+| LR2: alphabet soup + tomato sauce | 0/5 | 2/5 | 3/5 |
+| LR5: white mug left + yellow-white mug right | 0/5 | 2/5 | 4/5 |
+| LR6: white mug on plate + pudding right | 0/5 | 2/5 | 4/5 |
+| LR1: alphabet soup + cream cheese | 0/5 | 1/5 | 1/5 |
+
+- **What was added:** `apps/libero/self_context.py` splits the instruction by text rules, records
+  grasps, misses, releases, stuck and idle periods, and then homes the arm, retries or moves on.
+- **Simple retry is not enough (2026-12-28, `runs/libero_compose_t5_fp32_retry`): 0/30.** Sending the
+  arm home whenever it is stuck, with the full instruction and no memory, solved nothing, although
+  it recovered 72 times over 29 attempts. Same start states and step limit.
+- **Which part helps:** splitting the instruction alone gives 0/30 (the simulator-told switching run),
+  going home alone gives 0/30, and the full module gives 12/30. So the gain needs the parts together:
+  splitting, tracking which step is done, and recovery. No run removes only the tracking.
+- **Subset B, short check (`runs/libero_steps_t1_fp32_memory`): 8/12 with memory, 8/12 without,** same
+  start states, one attempt per task, same tasks solved. It retried the 4 failures and rescued none.
+  So the memory helps between steps, not with a step the model cannot do.
+- The recovery rules are hand-written, not learned.
+
 **Readout:**
 - **Floor:** MiniVLA LIBERO-90 (single frame) on A and B.
 - **Extra baseline:** MiniVLA history-2 on A and B.
 - **Ours:** context off vs on.
 - **Hypothesis:** every model does well on B. On A, the floor drops (confirmed: 0/30) and our context
-  module recovers more than the same training without context (untested). Reference numbers: OpenVLA 53.7% and FLOWER 94.9% on full LIBERO-Long.
+  module recovers more than the same training without context (untested; the untrained,
+  rule-based version gets 12/30). Reference numbers: OpenVLA 53.7% and FLOWER 94.9% on full LIBERO-Long.
 
 ### 5.2 Our own domains
+
+**Unified model on battles, first run (2026-12-28):** LIBERO-90 weights frozen + a LoRA battle
+add-on (`runs/unified_battle_lora`), on for battles and off for LIBERO. Test split, mirror teams.
+
+| Model | Agreement with cartridge AI (300) | Wins (30) |
+|---|---|---|
+| LIBERO weights, no battle training | 38.7% | 8/30 |
+| LIBERO weights + battle add-on | 37.7% | 11/30 |
+| Earlier MiniVLA trained on battles + rovers (other base) | 49.7% | 19/30 |
+
+Chance agreement is 34.5%. **No clear gain yet.** The run was cut short: 342 steps, 0.63 of one pass
+(the earlier model had 1,501 steps), because the Mac slept with the lid closed. What it did learn
+is to answer with a listed option (unlisted first choice: 96% -> 1%). Whether more steps are enough
+or the arm-trained base is a worse start is not known.
+
+**Resumed training (2026-12-28):** to step 601 (1.1 passes). Validation agreement (100 decisions): 40, 43,
+44, 47, 43% at steps 0, 200, 342, 400, 600. Stopped by a rule set beforehand (below 48% at step 600).
+The 300-decision and 30-battle results above are from step 342, before resuming.
+
+**One memory for every task (2026-12-28):** `EpisodeContext` in `core/embodied/context.py` stores what
+was tried, in which situation, and whether it worked. It contains nothing about robots or Pokemon. A
+task supplies a small adapter with two functions, `situation` and `outcome`; a task without one (the
+RPG, for now) gets a default that checks whether any status value changed. Battles use
+`apps/pokemon_battle/memory.py`. LIBERO writes to the same `EpisodeMemory` through its own rules in
+`apps/libero/self_context.py`, which stay fixed so the 12/30 result remains valid.
+
+In battles the memory leaves out options that failed twice (or were immune once) against the same foe.
+Test trainers; 1,000 battles each way for the simple players, 300 each way for MiniVLA:
+
+| Player | Memory off | Memory on | Difference (95% range) |
+|---|---|---|---|
+| Unified MiniVLA (battle add-on, step 400) | 23.7% (71/300) | 28.3% (85/300) | +4.7 points (-2.3 to 11.7) |
+| Pooled model (trained on both tasks, update 200) | 25.3% (76/300) | 29.3% (88/300) | +4.0 points (-3.1 to 11.1) |
+| Random | 24.9% | 26.8% | +1.9 points (-1.9 to 5.7) |
+| Hand-written rules | 64.4% | 62.1% | -2.3 points (-6.5 to 1.9) |
+
+**A gain for MiniVLA is possible but not proven;** the simple players show none. MiniVLA's choices with
+no effect fell from 22% to 13%. An earlier run of 100 each way gave 23 and 32 wins; its 9-point gap
+shrank in the larger run. Without the memory the model is at random level. Untested: giving the memory to the model as input, which needs training. These runs used the test
+trainers, so any tuning from here on should use the validation trainers.
+
+**Varied retries (2026-12-29, tried and dropped):** mode `varied` in `apps/libero/self_context.py`. When a step
+has already failed, the next try starts 5 cm from the usual pose, in a direction not used yet. The
+`memory` and `retry` modes behave exactly as in the locked version. Practice uses start states 5 and 6,
+which are not in the 30-attempt test. On 8 practice attempts of 4 hard single steps the current memory
+solved 5 and varied retries 3 (of the 5 attempts that needed a retry: 2 against 0).
+
+**Movement memory and distance from the goal (2026-12-29, Ken's design, no gain in practice):** mode `goal`.
+`apps/libero/movement.py` stores, for each step, where the hand grabbed and let go in the LIBERO-Long
+human demonstrations (median arm position, and the approach pose 15 steps before). Single demonstrations
+are typically 1.6-4.2 cm from that spot; our recorded failures stopped about 7 cm from the object. The
+memory tracks the arm's distance to the spot, notices when it stops shrinking, and after a failed try
+moves to the approach pose instead of the start pose. The model still makes the first try and every grab.
+No training and no simulator object positions. Limits to report: it uses demonstrations of the tested
+tasks, which plain MiniVLA has not seen; it works because LIBERO puts objects in nearly the same place
+each time. An estimate from the camera image would generalise, but needs a small trained part.
+
+Practice on the original weights (start 5, 6 two-step tasks, one attempt each): `goal` 1/6, `memory` 2/6. It flagged
+the arm off course in 4 of 6 attempts and solved none of those. Too few to rank them, and `memory` was tuned on
+start 5, so it has an advantage there. `memory` stays the main version; `goal` was not run on the test. The pooled
+model solved 0/6 from the same starts with the memory on.
+
+**Pooled joint training (Ken's design; trained 2026-12-29, being tested):** `apps/joint/finetune_pooled.py`.
+One shared LoRA on the frozen LIBERO-90 checkpoint. Training alternates battle, arm, battle, arm, and
+every weight update averages equal numbers of both. The same weights are used for both tests, with no
+switching. Training data: cartridge-AI battle decisions and human LIBERO-Long demonstrations, never the
+test battles or test start layouts. Each task is validated separately, and a checkpoint is kept only if
+neither is worse than before training. Because the demonstrations cover the tested two-step tasks, the
+comparison for LIBERO is the same training without battles, not only plain MiniVLA. About 5.1 s per update of 4 + 4 examples
+on the Mac. The arm loss starts near 8 although the targets decode back to the demonstrated actions: the
+checkpoint is very sure of slightly wrong moves. Progress is therefore judged by movement error. Starting
+point (100 validation examples each): arm error 0.214, battle agreement 40%. Rule set beforehand: stop at
+update 400 if no checkpoint improves on that without making either task worse.
+
+Result: 1,090 updates in 112 minutes on the Mac. Validation (100 examples per task):
+
+| Update | Arm error (lower is better) | Battle agreement |
+|---|---|---|
+| 0 | 0.214 | 40% |
+| 200 (saved as best, the version tested) | 0.191 | 51% |
+| 400 | 0.182 | 46% |
+| 600 | 0.179 | 36% |
+| 800 | 0.167 | 42% |
+| 1,090 | 0.165 | 32% |
+
+The arm kept improving; the early battle gain did not last. On 300 test decisions the update-200 version agrees
+with the cartridge AI 39.7% of the time (chance 34.5%), and it wins at random level: 76/300 with memory off,
+88/300 with it on.
+
+**LIBERO: the arm froze (0/9, test stopped early).** Same memory, same starts, without this training: 4/9. In the
+demonstrations 13-43% of the values per movement dimension are exactly 0, and greedy decoding takes the single
+likeliest bin, which became "no movement". `--decode median` in `eval_libero` takes the median of the predicted
+distribution instead (gripper unchanged). On 24 held-out mid-task frames: error 0.179 -> 0.114 and direction match
+0.70 -> 0.84 from the untrained greedy model to update 1,090 with the median; the median does not help the untrained
+model (0.185, 0.70). Chosen on demonstration frames, not test starts. Practice with update
+1,090 and the median (start 5, not in the test, 6 tasks): 0/6 with memory off, 0/6 with it on. The arm no longer
+freezes at the start and finished step 1 in 5 of 12 attempts, but never both steps, so the 30-attempt test was not run.
+Training saw only about 5% of the demonstration frames. The battle results above are for update 200, so battles must be repeated for the final version.
 
 | Benchmark | Measure | Compare |
 |---|---|---|
