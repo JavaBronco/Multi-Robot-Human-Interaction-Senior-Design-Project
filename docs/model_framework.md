@@ -49,6 +49,61 @@ MiniVLA's released variants already include a 2-frame history
 (`minivla-history2-vq-libero90-prismatic`), so "add a couple of past frames" does not count as new.
 That variant becomes an extra baseline.
 
+## 2b. Decided 31 Dec 2026: the core is the Pokémon team's model
+
+This replaces the MiniVLA-based core drawn in section 3, which stays below as background. The core
+is TrainerAI's `BattlePolicy` (`Poke-Battle-Sim`, branch `phase-2`). MiniVLA is the LIBERO baseline.
+Ken owns two parts: **Dataset Knowledge** (was "Rules Knowledge") and the **LIBERO section** that
+takes the place of "Battle Observation".
+
+| Part of the core | Battles | LIBERO | Code |
+|---|---|---|---|
+| Decoder, goal prompt format, decision token, scoring every legal option | theirs | **the same, shared** | `apps/libero/policy.py` |
+| Battle Observation | public state, battle memory, turn history | scene state, task memory, attempt history | `apps/libero/observation.py` |
+| Rules -> Dataset Knowledge | status, move, item and ability rules | object traits and step rules | `core/embodied/knowledge.py`, `apps/libero/knowledge.py` |
+| Legal actions + damage previews | moves and switches | carry on, let go, (re)start a step, each with its tries so far | `options()` in `observation.py` |
+| Camera | none | features from a vision encoder (MiniVLA's fit) | `image_width` in `policy.py` |
+
+- **Flexible:** a dataset brings groups of facts, each saying which kind of input it describes. New
+  groups start at zero, as TrainerAI's do, so adding one changes nothing until it is trained.
+- **Fair:** LIBERO's facts are read from the 90 LIBERO-90 training instructions. Goal conditions and
+  object positions are never read.
+- **Checked:** `python -m apps.libero.verify_inputs` loads the 9 tasks that contain every kind of
+  room, fixture and step in all 130, and confirms each input changes the core's scores.
+- **Not trained yet**, so there are no results from this design.
+
+**Who moves the arm (decided 31 Dec 2026): the core decides, MiniVLA moves.** The core picks from a
+list; LIBERO needs seven continuous numbers 20 times a second. So the core chooses what to try next
+at the start and after every missed grab, stuck or idle arm, and MiniVLA carries it out
+(`apps/libero/core_control.py`). MiniVLA is therefore both the baseline and a part of our model,
+which any report must say. The core moving the arm itself is future work.
+
+| Run (`eval_libero --context ...`) | What it shows |
+|---|---|
+| `off` | MiniVLA alone, the baseline |
+| `memory` | MiniVLA + hand-written rules: **the bar the core has to beat** |
+| `core` | MiniVLA + the core. Untrained for now, so not a result |
+| `rules` | the core's loop with the hand-written rules deciding; equals `memory` (unit-tested) |
+
+Each `core` or `rules` run logs every decision with what the core saw, which is the raw material for
+training it. Collect that on starting layouts outside the test (trials 0-4 are the test).
+
+**First learning check (31 Dec 2026, Mac).** 24 practice attempts (half rules, half random choices),
+90 decisions. The core learns to predict whether a step gets finished before the next decision;
+each of the 4 rounds was predicted by a core trained on the other 3 (`apps/libero/train_core.py`).
+
+| | Error (lower is better) | Ranking after the start (0.5 = coin flip) |
+|---|---|---|
+| Better simple guess (per kind of choice) | **0.527** | 0.381 |
+| Core with camera | 1.596 | 0.494 |
+| Core without camera | 0.563 | **0.762** |
+| Core without camera or dataset knowledge | 0.563 | 0.755 |
+
+Without the camera there is a signal (0 of 24 runs with scrambled answers reached it), but it rests on
+11 finished steps (95% range about 0.57-0.91) and does not beat the simple guess on error. With the
+camera it memorises the 90 pictures. Dataset knowledge makes no difference here; all six tasks were
+also in training, so this does not test it on new objects. Not a test score. Next: the larger batch, `docs/pc_practice_batch.md`.
+
 ## 3. Architecture (proposed)
 
 ```
@@ -250,7 +305,7 @@ These subsets are designed to answer our question with far less:
 | LR5: white mug on left plate, yellow-and-white mug on right plate | white mug → left plate | yellow-and-white mug → right plate |
 | LR6: white mug on the plate, chocolate pudding right of the plate | white mug → plate | pudding → right of plate |
 
-The other 4 LIBERO-Long tasks are left out: each has a step that isn't a LIBERO-90 task (the cream
+The other 4 LIBERO-Long tasks are not in subset A (they are the `rest` subset, run 2026-12-29): each has a step that isn't a LIBERO-90 task (the cream
 cheese in scene LR2, the book in the *back* compartment, the left moka pot, the mug *into* the
 microwave).
 
@@ -399,6 +454,11 @@ text, not the simulator's goal checks.
 - **Which part helps:** splitting the instruction alone gives 0/30 (the simulator-told switching run),
   going home alone gives 0/30, and the full module gives 12/30. So the gain needs the parts together:
   splitting, tracking which step is done, and recovery. No run removes only the tracking.
+- **The other 4 LIBERO-Long tasks (2026-12-29, `runs/libero_rest_fp32_{off,memory}`): 1/16 with memory,
+  1/16 without.** Four attempts per task, same starts and limit, frozen rules. The one success (book, start 3)
+  is the same attempt both times and the memory never intervened. Each task has a step that isn't a LIBERO-90
+  task, so the likely reason is a missing skill, which memory cannot add; the separate steps were not tested.
+  All 10 tasks: 1/46 without memory, 13/46 with it.
 - **Subset B, short check (`runs/libero_steps_t1_fp32_memory`): 8/12 with memory, 8/12 without,** same
   start states, one attempt per task, same tasks solved. It retried the 4 failures and rescued none.
   So the memory helps between steps, not with a step the model cannot do.
@@ -475,7 +535,7 @@ the arm off course in 4 of 6 attempts and solved none of those. Too few to rank 
 start 5, so it has an advantage there. `memory` stays the main version; `goal` was not run on the test. The pooled
 model solved 0/6 from the same starts with the memory on.
 
-**Pooled joint training (Ken's design; trained 2026-12-29, being tested):** `apps/joint/finetune_pooled.py`.
+**Pooled joint training (Ken's design; trained and tested 2026-12-29):** `apps/joint/finetune_pooled.py`.
 One shared LoRA on the frozen LIBERO-90 checkpoint. Training alternates battle, arm, battle, arm, and
 every weight update averages equal numbers of both. The same weights are used for both tests, with no
 switching. Training data: cartridge-AI battle decisions and human LIBERO-Long demonstrations, never the

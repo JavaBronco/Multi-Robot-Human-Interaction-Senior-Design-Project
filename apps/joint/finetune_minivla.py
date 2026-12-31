@@ -110,7 +110,7 @@ def main() -> None:
     if args.resume and not state_path.exists():
         raise SystemExit(f"--resume: no {state_path}")
     if not args.resume:
-        (out / "args.json").write_text(json.dumps(vars(args), indent=2))
+        (out / "args.json").write_text(json.dumps(vars(args), indent=2), encoding="utf-8")
 
     m = load_minivla(device=args.device, base=args.base)
     m.vlm.requires_grad_(False)
@@ -151,7 +151,7 @@ def main() -> None:
     sizes = {k: len(v) for k, v in by_task.items()}
     print(f"train {len(train)} records, val {len(val)} {sizes}")
 
-    log = open(out / "train_log.jsonl", "a")  # noqa: SIM115
+    log = open(out / "train_log.jsonl", "a", encoding="utf-8")  # noqa: SIM115
 
     def write(rec: dict) -> None:
         print(json.dumps(rec), flush=True)

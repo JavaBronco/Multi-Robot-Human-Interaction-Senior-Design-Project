@@ -89,7 +89,7 @@ def main() -> None:
     if args.resume != state_path.exists():
         raise SystemExit(f"{state_path}: use --resume if it exists, a new --out otherwise")
     if not args.resume:
-        (out / "args.json").write_text(json.dumps(vars(args), indent=2))
+        (out / "args.json").write_text(json.dumps(vars(args), indent=2), encoding="utf-8")
 
     vla, device, dtype = load_libero_vla(args.device, "float32")
     vla.requires_grad_(False)
@@ -152,7 +152,7 @@ def main() -> None:
                 "arm/token_acc": hit / n,
                 "battle/agreement": right / len(chosen["battle"])}  # fmt: skip
 
-    log = open(out / "train_log.jsonl", "a")  # noqa: SIM115
+    log = open(out / "train_log.jsonl", "a", encoding="utf-8")  # noqa: SIM115
 
     def write(rec: dict) -> None:
         print(json.dumps(rec), flush=True)

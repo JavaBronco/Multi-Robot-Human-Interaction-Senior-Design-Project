@@ -96,7 +96,7 @@ class RecordWriter:
     def __init__(self, directory: str | Path) -> None:
         self.dir = Path(directory)
         (self.dir / "images").mkdir(parents=True, exist_ok=True)
-        self._f = open(self.dir / "records.jsonl", "a")  # noqa: SIM115 - closed in close()
+        self._f = open(self.dir / "records.jsonl", "a", encoding="utf-8")  # noqa: SIM115 - closed in close()
         self.count = 0
 
     def write(self, rec: DecisionRecord, image: np.ndarray | None = None) -> None:
@@ -123,7 +123,7 @@ def read_records(
     directory: str | Path, split: str | None = None, embodiment: str | None = None
 ) -> Iterator[DecisionRecord]:
     path = Path(directory) / "records.jsonl"
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             rec = DecisionRecord(**json.loads(line))
             if split and rec.split != split:

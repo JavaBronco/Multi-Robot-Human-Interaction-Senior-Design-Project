@@ -54,7 +54,8 @@ def test_override_is_rule_checked_and_logged(tmp_path):
     assert ctl.submit(Intervention(P.OVERRIDE, action="wait")).ok
     rec = ctl.tick()
     assert rec.action == WAIT and rec.source == "override"
-    lines = [json.loads(x) for x in (tmp_path / "iv.jsonl").read_text().splitlines()]
+    text = (tmp_path / "iv.jsonl").read_text(encoding="utf-8")
+    lines = [json.loads(x) for x in text.splitlines()]
     executed = [x for x in lines if x["kind"] == "override_executed"]
     assert executed and executed[0]["action"] == "wait" and "policy_action" in executed[0]
 

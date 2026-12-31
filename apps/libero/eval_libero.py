@@ -22,8 +22,16 @@ from pathlib import Path
 
 import numpy as np
 
+from apps.libero.core_control import (
+    Collector,
+    CoreContext,
+    CoreDecider,
+    follow_rules,
+    save_frames,
+)
 from apps.libero.self_context import SelfContext
-from apps.libero.subsets import COMPOSE, MAX_STEPS, SUBSETS, WAIT_STEPS, StepTracker
+from apps.libero.simulator import prepare
+from apps.libero.subsets import COMPOSE, MAX_STEPS, SUBSETS, TEST_TRIALS, WAIT_STEPS, StepTracker
 
 REPO = "Stanford-ILIAD/minivla-libero90-prismatic"
 CHECKPOINT = "checkpoints/step-122500-epoch-55-loss=0.0743.pt"  # their final step
@@ -144,7 +152,10 @@ class Recorder:
         import cv2
 
         size = (RESOLUTION, RESOLUTION)
-        video = cv2.VideoWriter(f"{stem}.mp4", cv2.VideoWriter_fourcc(*"avc1"), 20, size)
+        for codec in ("avc1", "mp4v"):  # Windows' OpenCV usually has no H.264 encoder
+            video = cv2.VideoWriter(f"{stem}.mp4", cv2.VideoWriter_fourcc(*codec), 20, size)
+            if video.isOpened():
+                break
         for f in self.frames:
             video.write(cv2.cvtColor(f, cv2.COLOR_RGB2BGR))
         video.release()
@@ -190,12 +201,12 @@ def reset_arm(env, pose: np.ndarray) -> dict:
 def run_episode(env, init_state, vla, device, dtype, instruction: str, max_steps: int,
                 steps_info=None, switch=False, arm_reset=False,
                 recorder: Recorder | None = None, context: str = "off",
-                decode: str = "top") -> dict:  # fmt: skip
+                decode: str = "top", decide=None) -> dict:  # fmt: skip
     """One attempt. `steps_info` (from step_goals) logs per-step progress on two-step tasks; with
     `switch` the model gets step 1's instruction, then step 2's once step 1 is done;
     with `arm_reset` the arm also returns to its starting pose at that moment.
     With `context` the policy builds its own (apps.libero.self_context); recovery moves use up the
-    same step limit."""
+    same step limit. `decide` (from core_control) replaces its rules in context "core"/"rules"."""
     tracker = StepTracker() if steps_info else None
     env.reset()
     obs = env.set_init_state(init_state)
@@ -203,7 +214,10 @@ def run_episode(env, init_state, vla, device, dtype, instruction: str, max_steps
     for _ in range(WAIT_STEPS):
         obs, *_ = env.step(DUMMY_ACTION)
     home, kept = arm_pose(env), None  # kept: is step 1 still done after the arm reset?
-    ctx = SelfContext(instruction, obs, context) if context != "off" else None
+    if decide:
+        ctx = CoreContext(instruction, obs, decide, max_steps)
+    else:
+        ctx = SelfContext(instruction, obs, context) if context != "off" else None
     while steps < max_steps:
         if switch:
             instruction = steps_info[0][tracker.current]
@@ -222,6 +236,8 @@ def run_episode(env, init_state, vla, device, dtype, instruction: str, max_steps
         if tracker:
             ok = [all(env.env._eval_predicate(g) for g in goal) for goal in steps_info[1]]
             tracker.update(steps, *ok)
+            if done:
+                tracker.finish(steps)
             if arm_reset and not done and tracker.step1_done_at == steps:
                 obs = reset_arm(env, home)
                 kept = all(env.env._eval_predicate(g) for g in steps_info[1][0])
@@ -232,8 +248,11 @@ def run_episode(env, init_state, vla, device, dtype, instruction: str, max_steps
     if ctx:
         r |= {"context": context, "events": dict(ctx.memory.totals),
               "first_stuck": ctx.first_stuck}  # fmt: skip
+        if decide:
+            r["decisions"], r["frames"] = ctx.decisions, ctx.frames
     if tracker:
-        r |= {"step1_done_at": tracker.step1_done_at, "step2_ever": tracker.step2_ever,
+        r |= {"step1_done_at": tracker.step1_done_at, "step2_first_at": tracker.step2_first_at,
+              "step2_ever": tracker.step2_ever,
               "switched": switch, "arm_reset": arm_reset, "step1_kept": kept}  # fmt: skip
     return r
 
@@ -254,8 +273,12 @@ def main() -> None:
                    help="only these task ids from the chosen subsets")  # fmt: skip
     p.add_argument("--record", action="store_true", help="save a video and arm trace per attempt")
     p.add_argument("--context", default="off",
-                   choices=["off", "retry", "memory", "varied", "goal"],
-                   help="self-built context (see apps.libero.self_context)")  # fmt: skip
+                   choices=["off", "retry", "memory", "varied", "goal", "core", "rules", "collect"],
+                   help="self-built context (see apps.libero.self_context); core: the TrainerAI "
+                   "core decides, MiniVLA moves; rules: same loop, fixed rules; "
+                   "collect: practice attempts to train the core on")  # fmt: skip
+    p.add_argument("--core-weights", type=Path, default=None,
+                   help="with --context core: weights from apps.libero.train_core")  # fmt: skip
     p.add_argument("--adapter", default=None, help="LoRA folder from apps.libero.finetune")
     p.add_argument("--decode", default="top", choices=["top", "median"],
                    help="how to read an arm move from the model (see MedianMove)")  # fmt: skip
@@ -266,12 +289,16 @@ def main() -> None:
     args = p.parse_args()
     if args.context != "off" and args.switch_instructions:
         p.error("--context builds its own steps; do not combine it with --switch-instructions")
+    if args.context == "collect" and args.first_trial < TEST_TRIALS:
+        p.error(f"--context collect needs --first-trial {TEST_TRIALS} or more: 0-4 are the test")
+    if args.core_weights and args.context != "core":
+        p.error("--core-weights needs --context core")
     if args.reset_arm and not args.switch_instructions:
         p.error("--reset-arm needs --switch-instructions")
     if args.switch_instructions and args.subset != ["compose"]:
         p.error("--switch-instructions needs --subset compose")
 
-    os.environ.setdefault("LIBERO_CONFIG_PATH", str(Path(".venv-libero/libero_config").resolve()))
+    prepare()
     from libero.libero import benchmark, get_libero_path
     from libero.libero.envs import OffScreenRenderEnv
 
@@ -279,14 +306,28 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     vla, device, dtype = load_libero_vla(args.device, args.precision, args.adapter)
     print(f"model on {device} ({dtype}); writing {out}", flush=True)
+    decide = {"core": lambda *a: CoreDecider(*a, weights=args.core_weights),
+              "rules": lambda *_: follow_rules,
+              "collect": lambda *_: Collector(seed=args.first_trial)}.get(args.context)  # fmt: skip
+    decide = decide and decide(vla, device, dtype)
+    if args.context == "core" and not decide.trained:
+        print("WARNING: UNTRAINED core, its choices are arbitrary: not a result", flush=True)
     suites = benchmark.get_benchmark_dict()
     results: list[dict] = []
-    with open(out / "episodes.jsonl", "a") as log:
+    log_path, have = out / "episodes.jsonl", set()
+    if args.context == "collect" and log_path.exists():  # carry on after an interruption
+        results += map(json.loads, log_path.read_text(encoding="utf-8").splitlines())
+        have = {(r["suite"], r["task_id"], r["trial"]) for r in results}
+    with open(out / "episodes.jsonl", "a", encoding="utf-8") as log:
         for subset in args.subset:
             suite_name, task_ids = SUBSETS[subset]
             suite = suites[suite_name]()
             for tid in task_ids:
                 if args.task_ids is not None and tid not in args.task_ids:
+                    continue
+                trials = [t for t in range(args.first_trial, args.first_trial + args.trials)
+                          if (suite_name, tid, t) not in have]  # fmt: skip
+                if not trials:
                     continue
                 task = suite.get_task(tid)
                 bddl = os.path.join(
@@ -297,12 +338,17 @@ def main() -> None:
                 env.seed(0)  # as Stanford: the seed affects object placement
                 inits = suite.get_task_init_states(tid)
                 info = step_goals(suites, COMPOSE[tid][1:]) if subset == "compose" else None
-                for trial in range(args.first_trial, args.first_trial + args.trials):
+                for trial in trials:
                     rec = Recorder() if args.record else None
                     r = run_episode(env, inits[trial], vla, device, dtype, task.language,
                                     args.max_steps or MAX_STEPS[suite_name],
                                     info, args.switch_instructions, args.reset_arm,
-                                    rec, args.context, args.decode)  # fmt: skip
+                                    rec, args.context, args.decode, decide)  # fmt: skip
+                    if args.context == "core":
+                        r["core_trained"] = decide.trained
+                    if decide:
+                        r["frames"] = save_frames(r["frames"], out / "frames",
+                                                  f"{suite_name}_{tid}_{trial}")  # fmt: skip
                     if rec:
                         rec.save(out / f"{subset}_{tid}_trial{trial}")
                     r |= {"subset": subset, "suite": suite_name, "task_id": tid,
@@ -310,7 +356,8 @@ def main() -> None:
                     results.append(r)
                     log.write(json.dumps(r) + "\n")
                     log.flush()
-                    print(json.dumps(r), flush=True)
+                    short = {k: v for k, v in r.items() if k not in ("decisions", "frames")}
+                    print(json.dumps(short), flush=True)
                 env.close()
     write_summary(out, results)
 
@@ -341,7 +388,7 @@ def write_summary(out: Path, results: list[dict]) -> None:
             two, both = sum(r["step2_ever"] for r in rs), sum(r["success"] for r in rs)
             n = len(rs)
             lines.append(f"| {COMPOSE[tid][0]} | {one}/{n} | {two}/{n} | {both}/{n} |")
-    (out / "summary.md").write_text("\n".join(lines) + "\n")
+    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
 

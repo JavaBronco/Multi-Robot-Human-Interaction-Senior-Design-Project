@@ -1,0 +1,166 @@
+{
+ "source": "90 instructions from libero_90",
+ "objects": {
+  "alphabet soup": [
+   "can_be_picked_up"
+  ],
+  "basket": [
+   "holds_things_inside"
+  ],
+  "black bowl": [
+   "can_be_picked_up",
+   "holds_things_on_top"
+  ],
+  "book": [
+   "can_be_picked_up"
+  ],
+  "bowl": [
+   "can_be_picked_up",
+   "holds_things_on_top"
+  ],
+  "butter": [
+   "can_be_picked_up"
+  ],
+  "cabinet": [
+   "holds_things_on_top"
+  ],
+  "cabinet drawer": [
+   "holds_things_inside",
+   "holds_things_on_top",
+   "opens_and_closes"
+  ],
+  "cabinet shelf": [
+   "holds_things_on_top",
+   "used_as_a_landmark"
+  ],
+  "caddy": [
+   "used_as_a_landmark"
+  ],
+  "caddy compartment": [
+   "holds_things_inside"
+  ],
+  "chocolate pudding": [
+   "can_be_picked_up"
+  ],
+  "cream cheese": [
+   "can_be_picked_up"
+  ],
+  "drawer": [
+   "opens_and_closes"
+  ],
+  "frying pan": [
+   "can_be_picked_up"
+  ],
+  "ketchup": [
+   "can_be_picked_up"
+  ],
+  "microwave": [
+   "opens_and_closes"
+  ],
+  "milk": [
+   "can_be_picked_up"
+  ],
+  "moka pot": [
+   "can_be_picked_up"
+  ],
+  "orange juice": [
+   "can_be_picked_up"
+  ],
+  "plate": [
+   "holds_things_on_top",
+   "used_as_a_landmark"
+  ],
+  "red mug": [
+   "can_be_picked_up"
+  ],
+  "salad dressing": [
+   "can_be_picked_up"
+  ],
+  "shelf": [
+   "holds_things_on_top"
+  ],
+  "stove": [
+   "holds_things_on_top",
+   "turns_on_and_off"
+  ],
+  "tomato sauce": [
+   "can_be_picked_up"
+  ],
+  "tray": [
+   "holds_things_inside"
+  ],
+  "white bowl": [
+   "can_be_picked_up"
+  ],
+  "white mug": [
+   "can_be_picked_up",
+   "used_as_a_landmark"
+  ],
+  "wine bottle": [
+   "can_be_picked_up"
+  ],
+  "wine rack": [
+   "holds_things_on_top"
+  ],
+  "yellow and white mug": [
+   "can_be_picked_up"
+  ]
+ },
+ "practiced": [
+  "close cabinet drawer",
+  "close microwave",
+  "move alphabet soup in basket",
+  "move alphabet soup in tray",
+  "move black bowl in cabinet drawer",
+  "move black bowl in tray",
+  "move black bowl on black bowl",
+  "move black bowl on cabinet",
+  "move black bowl on cabinet drawer",
+  "move black bowl on plate",
+  "move book in caddy compartment",
+  "move book on cabinet shelf",
+  "move book on shelf",
+  "move book under cabinet shelf",
+  "move bowl in cabinet drawer",
+  "move bowl in tray",
+  "move bowl on bowl",
+  "move butter in basket",
+  "move butter in cabinet drawer",
+  "move butter in tray",
+  "move chocolate pudding beside plate",
+  "move chocolate pudding in cabinet drawer",
+  "move chocolate pudding in tray",
+  "move cream cheese in basket",
+  "move cream cheese in tray",
+  "move frying pan on cabinet",
+  "move frying pan on cabinet shelf",
+  "move frying pan on stove",
+  "move frying pan under cabinet shelf",
+  "move ketchup in basket",
+  "move ketchup in cabinet drawer",
+  "move ketchup in tray",
+  "move milk in basket",
+  "move moka pot on stove",
+  "move orange juice in basket",
+  "move red mug in caddy compartment",
+  "move red mug on plate",
+  "move salad dressing in tray",
+  "move tomato sauce in basket",
+  "move tomato sauce in tray",
+  "move white bowl beside plate",
+  "move white bowl on cabinet",
+  "move white bowl on plate",
+  "move white mug in caddy compartment",
+  "move white mug on plate",
+  "move wine bottle in cabinet drawer",
+  "move wine bottle on wine rack",
+  "move yellow and white mug beside caddy",
+  "move yellow and white mug beside white mug",
+  "move yellow and white mug on plate",
+  "open cabinet drawer",
+  "open drawer",
+  "open microwave",
+  "turn stove"
+ ],
+ "not_understood": []
+}

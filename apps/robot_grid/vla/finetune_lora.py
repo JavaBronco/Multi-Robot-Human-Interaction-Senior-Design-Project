@@ -188,7 +188,7 @@ def finetune(
     optim = torch.optim.AdamW(params, lr=fcfg.get("learning_rate", 5e-4))
     accum = fcfg.get("grad_accumulation_steps", 1)
     max_steps = fcfg.get("max_steps", 5000)
-    log = open(out_dir / "train_log.jsonl", "a")
+    log = open(out_dir / "train_log.jsonl", "a", encoding="utf-8")
 
     def to_dev(batch):
         return {k: (v.to(device) if hasattr(v, "to") else v) for k, v in batch.items()}
@@ -254,7 +254,7 @@ def finetune(
                 processor.save_pretrained(out_dir / "adapter")
             if step >= max_steps:
                 break
-    with open(out_dir / "config.json", "w") as f:
+    with open(out_dir / "config.json", "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2, default=str)
     log.close()
     return out_dir / "adapter"

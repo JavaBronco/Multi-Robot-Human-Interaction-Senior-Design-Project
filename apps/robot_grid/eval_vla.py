@@ -234,7 +234,7 @@ def write_summary(
             f"{len(qa)} answers from `{qa[0]['backend']}`; grade them in `qa_review.md`.",
             "",
         ]
-    path.write_text("\n".join(lines))
+    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def write_qa_review(path: Path, qa: list[dict[str, Any]]) -> None:
@@ -256,7 +256,7 @@ def write_qa_review(path: Path, qa: list[dict[str, Any]]) -> None:
         lines.append(
             f"| {i} | {s['seed']} | {s['step']} | {s['question']} | {answer} | {truth} | |"
         )
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def evaluate(
@@ -304,17 +304,17 @@ def evaluate(
 
     if all_rows:
         keys = list(dict.fromkeys(k for r in all_rows for k in r))
-        with open(out / "episodes.csv", "w", newline="") as f:
+        with open(out / "episodes.csv", "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, keys)
             writer.writeheader()
             writer.writerows(all_rows)
-    with open(out / "results.json", "w") as f:
+    with open(out / "results.json", "w", encoding="utf-8") as f:
         json.dump(
             {"test_seeds": [seeds[0], seeds[-1]], "results": results, "skipped": skipped},
             f,
             indent=2,
         )
-    with open(out / "qa_samples.jsonl", "w") as f:
+    with open(out / "qa_samples.jsonl", "w", encoding="utf-8") as f:
         for s in qa:
             f.write(json.dumps(s, default=str) + "\n")
     write_qa_review(out / "qa_review.md", qa)

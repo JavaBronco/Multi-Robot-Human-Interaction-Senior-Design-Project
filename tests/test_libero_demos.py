@@ -40,7 +40,8 @@ def test_reads_episodes_actions_and_mirrored_frames(tmp_path):
     a = np.zeros((3, 7))
     a[:, 0], a[:, 6] = [0.1, 0.2, 0.3], [-1, 1, 1]
     (tmp_path / "x.tfrecord-00000-of-00001").write_bytes(_record(a, "one") + _record(a[:2], "two"))
-    (tmp_path / "x.tfrecord-00000-of-00001.metadata").write_text("left by the downloader")
+    note = tmp_path / "x.tfrecord-00000-of-00001.metadata"
+    note.write_text("left by the downloader", encoding="utf-8")
     eps = read_episodes(tmp_path)
     assert [(e.instruction, len(e)) for e in eps] == [("one", 3), ("two", 2)]
     np.testing.assert_allclose(eps[0].actions[:, 0], [0.1, 0.2, 0.3], atol=1e-6)

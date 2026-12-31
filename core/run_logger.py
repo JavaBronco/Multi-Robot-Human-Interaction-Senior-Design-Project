@@ -17,7 +17,7 @@ class RunLogger:
     def __init__(self, cfg: dict[str, Any], root: Path = RUNS_ROOT) -> None:
         self.run_dir = root / f"{cfg['run_name']}_{time.strftime('%Y%m%d-%H%M%S')}"
         (self.run_dir / "checkpoints").mkdir(parents=True, exist_ok=True)
-        with open(self.run_dir / "config.yaml", "w") as f:
+        with open(self.run_dir / "config.yaml", "w", encoding="utf-8") as f:
             yaml.safe_dump(cfg, f, sort_keys=False)
         self.wandb_run = None
         if cfg.get("track_wandb", False):

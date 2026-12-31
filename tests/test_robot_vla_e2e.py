@@ -99,9 +99,9 @@ def test_demo_generation_and_rlds_conversion(tmp_path):
 
 def test_eval_writes_results_and_skips_unavailable_openvla(tmp_path):
     out = evaluate(CFG, out_dir=tmp_path / "eval")
-    results = json.loads((out / "results.json").read_text())
+    results = json.loads((out / "results.json").read_text(encoding="utf-8"))
     assert results["results"]["astar"]["standard"]["success_rate"] == 1.0
     assert "openvla_ft" in results["skipped"]  # no weights download in tests
     assert {"goal_change", "instruction_change"} & set(results["results"]["mock"])
     assert (out / "episodes.csv").exists() and (out / "summary.md").exists()
-    assert len((out / "qa_samples.jsonl").read_text().splitlines()) == 3
+    assert len((out / "qa_samples.jsonl").read_text(encoding="utf-8").splitlines()) == 3

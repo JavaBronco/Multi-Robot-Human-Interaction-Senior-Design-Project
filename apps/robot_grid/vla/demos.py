@@ -140,7 +140,7 @@ def generate(cfg: dict[str, Any]) -> dict[str, Any]:
             "expert_stats": stats,
         }
         print(f"{split}: {episode} episodes, {writer.n_steps} steps, experts {stats}")
-    with open(out_root / "meta.json", "w") as f:
+    with open(out_root / "meta.json", "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
     return meta
 

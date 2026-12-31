@@ -117,7 +117,7 @@ def main() -> None:
     if not args.resume and state_path.exists():
         raise SystemExit(f"{state_path} exists: add --resume, or pick another --out")
     if not args.resume:
-        (out / "args.json").write_text(json.dumps(vars(args), indent=2))
+        (out / "args.json").write_text(json.dumps(vars(args), indent=2), encoding="utf-8")
 
     train_eps, val_eps = split(read_episodes(args.data))
     vla, device, dtype = load_libero_vla(args.device, args.precision)
@@ -155,7 +155,7 @@ def main() -> None:
                 hit, n = hit + h, n + k
         return {"val/loss": sum(losses) / len(picks), "val/token_acc": hit / n}
 
-    log = open(out / "train_log.jsonl", "a")  # noqa: SIM115
+    log = open(out / "train_log.jsonl", "a", encoding="utf-8")  # noqa: SIM115
 
     def write(rec: dict) -> None:
         print(json.dumps(rec), flush=True)

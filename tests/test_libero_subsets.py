@@ -47,6 +47,15 @@ def test_step_tracker_switches_only_after_the_goal_holds():
     assert t.current == 1 and t.step1_done_at == 6 and t.step2_ever
 
 
+def test_a_solved_task_always_has_a_time_for_step_1():
+    t = StepTracker(hold=3)
+    t.update(5, True, True)  # solved the moment step 1 is finished
+    t.finish(5)
+    assert t.step1_done_at == 5
+    t.finish(9)
+    assert t.step1_done_at == 5
+
+
 def test_median_move_beats_a_lone_peak_at_zero():
     import torch
 

@@ -176,9 +176,10 @@ def main() -> None:
             )
 
     (out / "results.json").write_text(
-        json.dumps({"args": vars(args), "results": results}, indent=2, default=str)
+        json.dumps({"args": vars(args), "results": results}, indent=2, default=str),
+        encoding="utf-8",
     )
-    with open(out / "episodes.csv", "w", newline="") as f:
+    with open(out / "episodes.csv", "w", newline="", encoding="utf-8") as f:
         keys = sorted({k for r in all_rows for k in r})
         w = csv.DictWriter(f, fieldnames=keys)
         w.writeheader()
@@ -198,7 +199,7 @@ def main() -> None:
                 f"{m.get('team_steps', 0):.1f} | {m.get('energy_used', 0):.1f} | {after} | "
                 f"{m.get('illegal_attempts_per_step', 0):.3f} |"
             )
-    (out / "summary.md").write_text("\n".join(lines) + "\n")
+    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"\nwrote {out}")
 
 

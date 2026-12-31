@@ -234,9 +234,10 @@ def main() -> None:
     out = args.out or RUNS_ROOT / f"joint_eval_{time.strftime('%Y%m%d-%H%M%S')}"
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(
-        json.dumps({"args": vars(args), "results": results}, indent=2, default=str)
+        json.dumps({"args": vars(args), "results": results}, indent=2, default=str),
+        encoding="utf-8",
     )
-    (out / "summary.md").write_text(report_md(results, args))
+    (out / "summary.md").write_text(report_md(results, args), encoding="utf-8")
     print(f"\nwrote {out}/summary.md")
 
 

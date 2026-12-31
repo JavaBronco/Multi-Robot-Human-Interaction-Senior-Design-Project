@@ -69,7 +69,7 @@ def remember(episodes) -> dict[str, list[dict]]:
 
 
 def load(path: Path = FILE) -> dict[str, list[dict]]:
-    return json.loads(Path(path).read_text())
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def main() -> None:
@@ -80,7 +80,7 @@ def main() -> None:
     p.add_argument("--out", default=str(FILE))
     args = p.parse_args()
     memory = remember(read_episodes(args.data))
-    Path(args.out).write_text(json.dumps(memory, indent=1) + "\n")
+    Path(args.out).write_text(json.dumps(memory, indent=1) + "\n", encoding="utf-8")
     for text, steps in memory.items():
         print(text)
         for i, s in enumerate(steps, 1):

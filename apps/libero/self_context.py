@@ -58,13 +58,17 @@ def split_instruction(text: str) -> list[str]:
     text = text.strip().lower()
     if m := re.fullmatch(r"put both (the .+?) and (the .+?) in the basket", text):
         return [f"pick up {x} and put it in the basket" for x in m.groups()]
-    if text.startswith("pick up"):
+    if text.startswith("pick"):
         return [text]
+    if m := re.fullmatch(r"(stack (the .+?) on .+) and place them (in .+)", text):
+        return [m[1], f"put {m[2]} {m[3]}"]
     first, *rest = re.split(r" and (?=(?:put|close|open|turn)\b)", text)
     if len(rest) != 1:
         return [text]
     target = re.split(r" (?:in|on|to) (?=the )", first)[-1]  # what "it" refers to
-    return [first, re.sub(r"\bit$", target, rest[0])]
+    target = re.sub(r"^(?:open|close) ", "", target)
+    second = re.sub(r" inside$", " in it", rest[0])
+    return [first, re.sub(r"\bit$", target, second)]
 
 
 def rotation_error(home: np.ndarray, now: np.ndarray) -> np.ndarray:

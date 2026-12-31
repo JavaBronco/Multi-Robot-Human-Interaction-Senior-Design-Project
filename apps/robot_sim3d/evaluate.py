@@ -147,7 +147,7 @@ def main() -> None:
         except FileNotFoundError as e:
             print(f"skipping {a}: {e}")
         print(a, results["single"].get(a), results["team"].get(a))
-    (out / "results.json").write_text(json.dumps(results, indent=2))
+    (out / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     lines = [
         f"# 3D sim evaluation (physics {'on' if physics else 'off'}, held-out seeds)",
         "",
@@ -173,7 +173,7 @@ def main() -> None:
             f"| {a} | {r['team_success']:.3f} | {r['robot_success']:.3f} | {r['steps']:.1f} | "
             f"{r['energy']:.1f} | {r['blocked']:.2f} |"
         )
-    (out / "summary.md").write_text("\n".join(lines) + "\n")
+    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
     print(f"wrote {out}")
 

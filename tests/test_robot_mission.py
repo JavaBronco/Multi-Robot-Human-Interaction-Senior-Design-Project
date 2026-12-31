@@ -221,7 +221,7 @@ def test_intervention_log(tmp_path):
     ctl = controller(log_path=log)
     ctl.command("spread out")
     ctl.command("make me a sandwich")
-    kinds = [json.loads(line)["kind"] for line in log.read_text().splitlines()]
+    kinds = [json.loads(line)["kind"] for line in log.read_text(encoding="utf-8").splitlines()]
     assert kinds == ["command", "command_rejected"]
 
 

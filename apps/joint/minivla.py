@@ -40,6 +40,7 @@ import importlib.abc
 import importlib.machinery
 import os
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -114,7 +115,7 @@ def import_prismatic() -> None:
     """Make ``prismatic`` importable without its TensorFlow data pipeline."""
     if "prismatic" in sys.modules:
         return
-    os.environ.setdefault("PRISMATIC_DATA_ROOT", "/tmp")  # read at import, unused here
+    os.environ.setdefault("PRISMATIC_DATA_ROOT", tempfile.gettempdir())  # unused here
     if not any(isinstance(f, _StubFinder) for f in sys.meta_path):
         sys.meta_path.insert(0, _StubFinder())
     sibling = Path(__file__).resolve().parents[3] / "openvla-mini"
@@ -211,7 +212,7 @@ def load_minivla(
     config = Path(checkpoint).parents[1] / "config.json"
     if not config.exists():
         config = hf_hub_download(REPO, "config.json", local_files_only=local_files_only)
-    cfg = json.loads(Path(config).read_text())["model"]
+    cfg = json.loads(Path(config).read_text(encoding="utf-8"))["model"]
     vision, transform = get_vision_backbone_and_transform(
         cfg["vision_backbone_id"], cfg["image_resize_strategy"], 1
     )

@@ -37,7 +37,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "battle_snapshot.json"
 
 @pytest.fixture
 def snap():
-    return json.loads(FIXTURE.read_text())
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))
 
 
 # ------------------------------------------------------------------ battle text + screen
