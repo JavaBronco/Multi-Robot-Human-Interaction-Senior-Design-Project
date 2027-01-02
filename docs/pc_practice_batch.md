@@ -53,8 +53,11 @@ if the version without it has the lower error.
 .venv-libero\Scripts\python -m apps.libero.train_core runs\core_practice_pc --no-camera --no-knowledge --out weights\libero_core_no_knowledge.pt
 ```
 
-The files are small (a few MB) and `weights` is not ignored by Git, so they can be committed. Do not
-retrain after seeing a test result, or the test no longer counts.
+It must print `core: trainerai-v16c`; if it says `random`, do step 2b of `docs/libero_setup.md` first.
+To measure what the battle training adds, train once more with `--random-core` and another `--out`.
+
+Each file (a few MB) holds the whole model, **including the Pokémon team's trained battle weights**,
+so ask them before committing one to this public repository. Do not retrain after seeing a test result, or the test no longer counts.
 
 ## 6. The test: four versions, 30 attempts each, all on this PC
 

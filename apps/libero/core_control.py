@@ -20,8 +20,11 @@ import numpy as np
 
 from apps.libero.observation import observation, options
 from apps.libero.self_context import OPEN_STEPS, SelfContext
+from core.embodied.knowledge import knowledge_for
 
 CORE_REPO = Path(__file__).resolve().parents[3] / "Poke-Battle-Sim"
+CORE_WEIGHTS = Path(__file__).resolve().parents[2] / "weights" / "trainerai-v16c"
+TRAINED, RANDOM = "trainerai-v16c", "random"
 CAMERA_WIDTH = 2176  # MiniVLA's two vision encoders together
 
 
@@ -35,9 +38,9 @@ class CoreContext(SelfContext):
 
     def recovery(self, obs: dict) -> np.ndarray | None:
         if self.why and not (self.opening or self.homing):
-            can = options(self)
+            can = self.options()
             names = [o.subject for o in can]
-            seen = observation(self, obs, self.max_steps)
+            seen = self.observe(obs)
             pick, scores = self.decide(self, obs, seen, can)
             self.decisions.append({"t": self.t, "why": self.why, "part": self.part,
                                    "options": names, "choice": names[pick], "scores": scores,
@@ -47,6 +50,14 @@ class CoreContext(SelfContext):
             why, self.why = self.why, None
             self._apply(names[pick], why)
         return super().recovery(obs)
+
+    # what another robot dataset can replace (apps.calvin.context)
+
+    def options(self):
+        return options(self)
+
+    def observe(self, obs: dict):
+        return observation(self, obs, self.max_steps)
 
     def _apply(self, name: str, why: str) -> None:
         self.path = []  # a new chance: "stuck" needs another 30 still steps
@@ -61,7 +72,10 @@ class CoreContext(SelfContext):
             if why != "missed":  # as in the memory mode, a miss leaves the idle timer running
                 self.since_release = None
             self.part = self.parts.index(name.removeprefix("start "))
-            super()._go_home()
+            self._back_to_start()
+
+    def _back_to_start(self) -> None:
+        super()._go_home()
 
     # the two places where the memory mode follows its rules: ask instead
 
@@ -122,8 +136,13 @@ def save_frames(frames: list[np.ndarray], folder: Path, stem: str) -> list[str]:
     return names
 
 
-def load_core():
-    """The TrainerAI core, small and with random weights, if its repository is next to this one."""
+def core_name() -> str:
+    """The Pokémon team's trained core if it is installed (docs/libero_setup.md), else random."""
+    return TRAINED if (CORE_WEIGHTS / "policy.json").exists() else RANDOM
+
+
+def load_core(name: str = RANDOM):
+    """The TrainerAI core. Its repository must be next to this one."""
     if not (CORE_REPO / "openvla" / "modeling_battle.py").exists():
         raise SystemExit(f"The core is missing: expected the phase-2 branch in {CORE_REPO}")
     sys.dont_write_bytecode = True  # leave no files in their repository
@@ -131,7 +150,11 @@ def load_core():
         sys.path.append(str(CORE_REPO))
     from openvla.modeling_battle import BattlePolicy
 
-    return BattlePolicy.tiny()
+    if name == RANDOM:
+        return BattlePolicy.tiny()
+    if name != TRAINED or not (CORE_WEIGHTS / "policy.json").exists():
+        raise SystemExit(f"The trained core {name} is missing: expected it in {CORE_WEIGHTS}")
+    return BattlePolicy.from_pretrained(CORE_WEIGHTS).eval()
 
 
 def see(vla, device: str, dtype, frame: np.ndarray):
@@ -148,7 +171,8 @@ def see(vla, device: str, dtype, frame: np.ndarray):
 class CoreDecider:
     """`weights`: a file from apps.libero.train_core; without one the core is untrained."""
 
-    def __init__(self, vla, device: str, dtype, seed: int = 0, weights: Path | None = None):
+    def __init__(self, vla, device: str, dtype, seed: int = 0, weights: Path | None = None,
+                 dataset: str = "libero", camera: bool = True):  # fmt: skip
         import torch
 
         from apps.libero.policy import LiberoPolicy
@@ -157,11 +181,16 @@ class CoreDecider:
         if weights:
             from apps.libero.train_core import load_policy
 
-            self.policy = load_policy(weights)
+            self.policy = load_policy(weights, dataset)
         else:
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(seed)
-                self.policy = LiberoPolicy(load_core(), image_width=CAMERA_WIDTH).eval()
+                width = CAMERA_WIDTH if camera else None
+                facts = knowledge_for(dataset)
+                self.policy = LiberoPolicy(load_core(core_name()), facts, width).eval()
+        if self.policy.image is not None and not camera:
+            raise SystemExit("these weights need the camera, which is not connected here: "
+                             "train them with --no-camera")  # fmt: skip
         self.vla, self.device, self.dtype = vla, device, dtype
 
     def __call__(self, ctx: SelfContext, obs: dict, seen, can) -> tuple[int, list[float]]:

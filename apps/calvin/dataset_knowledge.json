@@ -1,0 +1,53 @@
+{
+ "source": "389 training instructions of CALVIN",
+ "objects": {
+  "block": [
+   "can_be_picked_up",
+   "holds_things_on_top"
+  ],
+  "blue block": [
+   "can_be_picked_up"
+  ],
+  "drawer": [
+   "holds_things_inside",
+   "opens_and_closes"
+  ],
+  "led": [
+   "turns_on_and_off"
+  ],
+  "light bulb": [
+   "turns_on_and_off"
+  ],
+  "pink block": [
+   "can_be_picked_up"
+  ],
+  "red block": [
+   "can_be_picked_up"
+  ],
+  "sliding cabinet": [
+   "holds_things_inside"
+  ],
+  "sliding door": [
+   "opens_and_closes"
+  ]
+ },
+ "practiced": [
+  "close drawer",
+  "lift block",
+  "lift blue block",
+  "lift pink block",
+  "lift red block",
+  "move block in drawer",
+  "move block in sliding cabinet",
+  "move block on block",
+  "open drawer",
+  "push block in drawer",
+  "push blue block",
+  "push pink block",
+  "push red block",
+  "push sliding door",
+  "turn led",
+  "turn light bulb"
+ ],
+ "not_understood": []
+}

@@ -108,6 +108,26 @@ Without the camera there is a signal (0 of 24 runs with scrambled answers reache
 camera it memorises the 90 pictures. Dataset knowledge makes no difference here; all six tasks were
 also in training, so this does not test it on new objects. Not a test score. Next: the larger batch, `docs/pc_practice_batch.md`.
 
+### The trained Pokémon core, and CALVIN (1 Jan 2027)
+
+**v16-C is connected.** The Pokémon team's trained weights (Phase 6, `g5-seed-2`) fit our core as they
+are: same size, same format. One FrameMorph file now holds both parts:
+
+| Part | Weights | State |
+|---|---|---|
+| Battles: battle encoder, decoder, action scoring | v16-C, unchanged and frozen | trained by the Pokémon team |
+| Robot arm: LIBERO/CALVIN section, memory, dataset knowledge, option scoring | added on the same decoder | **not trained yet** |
+
+Checked on 214 of the team's validation decisions: the battle scores inside FrameMorph are identical
+to their model's. Because the core is frozen, training the robot section cannot change them. The
+chosen moves had a mean simulated win rate of 71.6% (random core 67.7%, average option 68.7%, best
+option 77.4%); this is a check of the connection, not a battle result. Whether battle training helps
+the robot section is **not known**; `train_core --random-core` measures it.
+
+**CALVIN** (`apps/calvin`, `docs/calvin_setup.md`) reuses LIBERO's memory, options, fields and
+trainer. MiniVLA has no CALVIN weights, so VLA-Adapter, which has the same backbone, moves the arm and
+is the baseline there. There are no CALVIN results yet.
+
 ## 3. Architecture (proposed)
 
 ```

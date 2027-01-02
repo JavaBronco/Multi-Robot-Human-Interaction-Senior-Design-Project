@@ -31,6 +31,14 @@ torch without `--index-url`. Do not install `LIBERO` or `openvla-mini`: they are
 
 RTX 50-series cards need a newer torch than 2.5.1 (2.7 or later, `cu128`); older cards do not.
 
+## 2b. Add the trained core (v16-C)
+
+Ask the Pokémon team for the **Phase 6 archive**; it is not on GitHub. Copy the *contents* of its
+`results/phase6/evaluation-6810/g5-seed-2` into `weights\trainerai-v16c` in this repository, so that
+`weights\trainerai-v16c\policy.json` exists. The folders `backbone`, `state_encoder` and `tokenizer`
+and the files `head.pt` and `policy.json` are enough (2.4 MB). It is then used automatically;
+without it the core starts random. Git ignores that folder, because this repository is public.
+
 ## 3. Download the MiniVLA weights (about 5.6 GB)
 
 ```powershell

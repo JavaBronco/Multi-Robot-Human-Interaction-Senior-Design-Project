@@ -112,6 +112,10 @@ class SelfContext:
     def instruction(self) -> str:
         return self.parts[self.part]
 
+    def _needs_grasp(self) -> bool:
+        """Is closing on nothing a failed grab during this step?"""
+        return self.instruction.startswith(("pick", "put"))
+
     def _event(self, kind: str, salience: float = 1.0) -> None:
         self.memory.add(Event(self.t, kind, self.instruction, salience))
 
@@ -150,7 +154,7 @@ class SelfContext:
                 self.holding, self.since_release = True, None
                 self.carries, self.best, self.stalled = 0, np.inf, 0
                 self._event("grasped")
-            elif self.mode != "retry" and self.instruction.startswith(("pick", "put")):
+            elif self.mode != "retry" and self._needs_grasp():
                 self._event("missed", 2)
                 self.failed_at[self.instruction] = obs["robot0_eef_pos"].copy()
                 self.path = []

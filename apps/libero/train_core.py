@@ -59,20 +59,40 @@ def finished_steps(r: dict) -> list[int]:
     return [t for t in (one, r["step2_first_at"]) if t is not None]
 
 
+def calvin_examples(r: dict, folder: str) -> list[Example]:
+    """A CALVIN chain: the step is the current instruction, finished when its task was solved."""
+    if r["split"] != "practice":
+        raise SystemExit(f"chain {r['chain']} is a test chain: refusing to train on it")
+    out, frames = [], iter(r["frames"])
+    for s in r["subtasks"]:
+        end, ds = s["started_at"] + s["steps"], s["decisions"]
+        for i, d in enumerate(ds):
+            last = i + 1 == len(ds)
+            solved = s["success"] and (last or ds[i + 1]["t"] >= end)
+            frame = f"{folder}/{next(frames)}"
+            out.append(_example(s["instruction"], d, solved, r["trial"], frame))
+    return out
+
+
+def _example(text: str, d: dict, finished: bool, trial: int, frame: str) -> Example:
+    can = [Token("action", n, p) for n, p in zip(d["options"], d["previews"], strict=True)]
+    return Example(text, [Token(*s) for s in d["seen"]], can, d["options"].index(d["choice"]),
+                   finished, d["why"] == "start", trial, frame)  # fmt: skip
+
+
 def examples(r: dict, folder: str = "") -> list[Example]:
     from apps.libero.self_context import split_instruction
 
+    if r.get("dataset") == "calvin":
+        return calvin_examples(r, folder)
     if r["trial"] < TEST_TRIALS:
         raise SystemExit(f"trial {r['trial']} is a test layout: refusing to train on it")
     out, done, ds = [], finished_steps(r), r["decisions"]
     for i, d in enumerate(ds):
         end = ds[i + 1]["t"] if i + 1 < len(ds) else r["steps"]
-        out.append(Example(
-            " and ".join(split_instruction(r["task"])), [Token(*s) for s in d["seen"]],
-            [Token("action", n, p) for n, p in zip(d["options"], d["previews"], strict=True)],
-            d["options"].index(d["choice"]), any(d["t"] < t <= end for t in done),
-            d["why"] == "start", r["trial"], f"{folder}/{r['frames'][i]}",
-        ))  # fmt: skip
+        out.append(_example(" and ".join(split_instruction(r["task"])), d,
+                            any(d["t"] < t <= end for t in done), r["trial"],
+                            f"{folder}/{r['frames'][i]}"))  # fmt: skip
     return out
 
 
@@ -82,6 +102,17 @@ def load(folders: list[Path]) -> list[Example]:
         for line in (f / "episodes.jsonl").read_text(encoding="utf-8").splitlines():
             out += examples(json.loads(line), str(f))
     return out
+
+
+def dataset_of(folders: list[Path]) -> str:
+    """The dataset whose knowledge applies. One at a time: each has its own facts."""
+    found = set()
+    for f in folders:
+        with open(f / "episodes.jsonl", encoding="utf-8") as lines:
+            found |= {json.loads(line).get("dataset", "libero") for line in lines}
+    if len(found) != 1:
+        raise SystemExit(f"records of one dataset at a time, please: found {sorted(found)}")
+    return found.pop()
 
 
 def save_features(folders: list[Path]) -> None:
@@ -118,16 +149,20 @@ def load_features(folders: list[Path]) -> dict:
     return out
 
 
-def build(knowledge: bool = True, camera: bool = True, decoder: bool = False, seed: int = 0):
+def build(knowledge: bool = True, camera: bool = True, decoder: bool = False, seed: int = 0,
+          dataset: str = "libero", core: str = "random"):  # fmt: skip
     import torch
 
     from apps.libero.core_control import CAMERA_WIDTH, load_core
     from apps.libero.policy import LiberoPolicy
-    from core.embodied.knowledge import DatasetKnowledge
+    from core.embodied.knowledge import DatasetKnowledge, knowledge_for
 
+    if dataset == "calvin":
+        import apps.calvin.knowledge  # noqa: F401  (registers it)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(seed)
-        return LiberoPolicy(load_core(), None if knowledge else DatasetKnowledge(),
+        facts = knowledge_for(dataset) if knowledge else DatasetKnowledge()
+        return LiberoPolicy(load_core(core), facts,
                             CAMERA_WIDTH if camera else None, freeze_core=not decoder)  # fmt: skip
 
 
@@ -194,28 +229,32 @@ def _job(args):
     import torch
 
     torch.set_num_threads(1)
-    folders, variant, trial, seed = args
-    data, feats = load(folders), load_features(folders)
+    folders, variant, trial, seed, core = args
+    data, dataset = load(folders), dataset_of(folders)
     train = [e for e in data if e.trial != trial]
     test = [e for e in data if e.trial == trial]
     knowledge, camera, decoder = VARIANTS[variant]
-    policy = fit(train, feats, seed, knowledge=knowledge, camera=camera, decoder=decoder)
+    feats = load_features(folders) if camera else {}
+    policy = fit(train, feats, seed, knowledge=knowledge, camera=camera, decoder=decoder,
+                 dataset=dataset, core=core)  # fmt: skip
     fit_loss = log_loss(predict(policy, train, feats), [e.finished for e in train])
     return variant, trial, predict(policy, test, feats), fit_loss
 
 
-def check(folders: list[Path], seeds: int = 3, workers: int = 6) -> dict:
+def check(folders: list[Path], core: str = "random", seeds: int = 3, workers: int = 6) -> dict:
     data = load(folders)
+    variants = [v for v, parts in VARIANTS.items()
+                if dataset_of(folders) == "libero" or not parts[1]]  # CALVIN: no camera yet
     trials = sorted({e.trial for e in data})
     where = {t: [i for i, e in enumerate(data) if e.trial == t] for t in trials}
-    scores = {v: np.zeros(len(data)) for v in VARIANTS}
+    scores = {v: np.zeros(len(data)) for v in variants}
     fits = defaultdict(list)
     for name, by in (("guess: same for all", False), ("guess: per kind of choice", True)):
         scores[name] = np.zeros(len(data))
         for t in trials:
             train = [e for e in data if e.trial != t]
             scores[name][where[t]] = simple_guess(train, [data[i] for i in where[t]], by)
-    jobs = [(folders, v, t, s) for v in VARIANTS for t in trials for s in range(seeds)]
+    jobs = [(folders, v, t, s, core) for v in variants for t in trials for s in range(seeds)]
     with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
         for v, t, p, loss in pool.map(_job, jobs):
             scores[v][where[t]] += np.array(p) / seeds
@@ -244,11 +283,13 @@ def save(policy, path: Path, info: dict) -> None:
     torch.save({"state": policy.state_dict(), "info": info}, path)
 
 
-def load_policy(path: Path):
+def load_policy(path: Path, dataset: str | None = None):
+    """`dataset`: whose knowledge to use, if not the one it was trained on."""
     import torch
 
     kept = torch.load(path, weights_only=True, map_location="cpu")
-    policy = build(**kept["info"]["parts"])
+    parts = kept["info"]["parts"]
+    policy = build(**parts | ({"dataset": dataset} if dataset else {}))
     policy.load_state_dict(kept["state"])
     return policy.eval()
 
@@ -264,16 +305,27 @@ def main() -> None:
     what.add_argument("--out", type=Path, help="train on everything and save the weights here")
     p.add_argument("--no-knowledge", action="store_true", help="train without dataset knowledge")
     p.add_argument("--no-camera", action="store_true", help="train without the camera picture")
+    p.add_argument("--random-core", action="store_true",
+                   help="a random core, to measure what the battle training adds")  # fmt: skip
     args = p.parse_args()
+    from apps.libero.core_control import RANDOM, core_name
+
+    core = RANDOM if args.random_core else core_name()
+    dataset = dataset_of(args.records)
+    if dataset == "calvin" and not args.check and not args.no_camera:
+        p.error("the camera is not connected for CALVIN yet: use --no-camera")
     if args.features:
         save_features(args.records)
     elif args.check:
-        result = check(args.records)
-        path = args.records[0] / "learning_check.json"
+        print(f"core: {core}")
+        result = check(args.records, core)
+        path = args.records[0] / f"learning_check_{core}.json"
         path.write_text(json.dumps(result), encoding="utf-8")
     else:
         data = load(args.records)
-        parts = {"knowledge": not args.no_knowledge, "camera": not args.no_camera, "decoder": False}
+        parts = {"knowledge": not args.no_knowledge, "camera": not args.no_camera, "decoder": False,
+                 "dataset": dataset, "core": core}  # fmt: skip
+        print(f"core: {core}")
         feats = {} if args.no_camera else load_features(args.records)
         policy = fit(data, feats, **parts)
         save(policy, args.out, {"parts": parts, "decisions": len(data)})

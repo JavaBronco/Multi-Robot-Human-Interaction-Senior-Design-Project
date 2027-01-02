@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from apps.libero.core_control import CAMERA_WIDTH, load_core
+from apps.libero.core_control import CAMERA_WIDTH, core_name, load_core
 from apps.libero.knowledge import libero_knowledge, parse_step
 from apps.libero.observation import EVENTS, FIELDS, observation, options
 from apps.libero.self_context import SelfContext, split_instruction
@@ -141,7 +141,7 @@ def main() -> None:
     print(f"2. {len(chosen)} tasks contain all {len(kinds)} kinds of room, fixture and step:")
 
     torch.manual_seed(0)
-    policy = LiberoPolicy(load_core(), knowledge, CAMERA_WIDTH).eval()
+    policy = LiberoPolicy(load_core(core_name()), knowledge, CAMERA_WIDTH).eval()
     see = None
     if args.camera_model:
         from PIL import Image

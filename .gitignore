@@ -7,3 +7,4 @@ wandb/
 .ruff_cache/
 data/
 .venv-*/
+weights/trainerai-v16c/

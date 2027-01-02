@@ -1,0 +1,7 @@
+# CALVIN's simulator, on top of requirements-libero.txt. Install with --no-deps.
+# pybullet has no ready-made Windows or macOS package: see docs/calvin_setup.md, step 2.
+pybullet==3.2.7
+GitPython==3.2.1
+gitdb==4.0.12
+smmap==5.0.3
+numpy-quaternion==2024.0.7

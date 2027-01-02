@@ -43,7 +43,7 @@ _PUT = re.compile(rf"(?P<verb>put|place|stack|push) (?:the )?(?P<obj>.+?{_WHERE}
 
 @dataclass(frozen=True)
 class Step:
-    verb: str  # move | push | open | close | turn
+    verb: str  # move | push | open | close | turn | lift
     obj: str
     relation: str = ""  # in | on | beside | under
     target: str = ""
@@ -114,12 +114,12 @@ def object_facts(data: dict, name: str) -> dict[str, float] | None:
     return None if known is None else dict.fromkeys(known, 1.0)
 
 
-def step_facts(data: dict, text: str) -> dict[str, float] | None:
-    s = parse_step(text)
+def step_facts(data: dict, text: str, parse=parse_step) -> dict[str, float] | None:
+    s = parse(text)
     if s is None:
         return None
     facts = {"open": ["opens_something"], "close": ["closes_something"],
-             "turn": ["presses_or_turns"],
+             "turn": ["presses_or_turns"], "lift": ["needs_a_grasp"],  # lift: CALVIN, holds on
              "push": ["pushes_without_lifting", RELATIONS.get(s.relation, "")],
              "move": ["needs_a_grasp", "ends_by_letting_go", RELATIONS.get(s.relation, "")],
              }[s.verb]  # fmt: skip

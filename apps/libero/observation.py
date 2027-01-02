@@ -32,7 +32,7 @@ def _age(ctx: SelfContext, step: int) -> float:
     return min((ctx.t - step) / 200, 1.0)
 
 
-def scene_state(ctx: SelfContext, obs: dict, max_steps: int) -> list[Token]:
+def scene_state(ctx: SelfContext, obs: dict, max_steps: int, parse=parse_step) -> list[Token]:
     moved = obs["robot0_eef_pos"] - ctx.home[0]
     fingers = obs["robot0_gripper_qpos"]
     turned = rotation_error(obs["robot0_eef_quat"], ctx.home[1]) / np.pi
@@ -43,7 +43,7 @@ def scene_state(ctx: SelfContext, obs: dict, max_steps: int) -> list[Token]:
         "finger_width": float(fingers[0] - fingers[1]) / 0.08, "holding": float(ctx.holding),
         "time_used": min(ctx.t / max_steps, 1.0)})]  # fmt: skip
     for i, text in enumerate(ctx.parts):
-        if step := parse_step(text):
+        if step := parse(text):
             now = {"current": float(i == ctx.part)}
             tokens.append(Token("object", noun(step.obj), {"is_moved": 1.0, **now}))
             if step.target:
