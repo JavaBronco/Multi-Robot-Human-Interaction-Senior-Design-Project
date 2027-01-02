@@ -1,0 +1,49 @@
+# Phase 2: 3D terrain (heights, boulders), MuJoCo rover. Train with fast rule-filter outcomes;
+# evaluation / demos switch physics on (apps.robot_sim3d.showcase, apps.robot_sim3d.evaluate).
+app: apps.robot_sim3d
+run_name: robot_sim3d
+seed: 1
+device: auto
+total_timesteps: 600000
+num_envs: 8
+log_interval: 10
+checkpoint_every: 50
+track_wandb: false
+
+env:
+  height: 10
+  width: 10
+  view_radius: 3
+  terrain_freqs: {soil: 0.5, bedrock: 0.2, sand: 0.18, big_rock: 0.12}
+  hill_count: 4
+  hill_height: 0.45
+  energy: 60.0
+  health: 5.0
+  goal_bonus: 10.0
+  energy_cost: 0.01
+  damage_cost: 0.05
+  step_cost: 0.01
+  physics: false
+
+encoder:
+  channels: 32
+  window_dim: 128
+  status_dim: 32
+
+policy:
+  hidden_sizes: [128, 128]
+
+ppo:
+  num_steps: 128
+  learning_rate: 2.5e-4
+  gamma: 0.99
+  gae_lambda: 0.95
+  num_minibatches: 4
+  update_epochs: 4
+  clip_coef: 0.2
+  ent_coef: 0.01
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+
+eval:
+  episodes: 500

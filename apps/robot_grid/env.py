@@ -21,6 +21,7 @@ class RobotGridEnv(gym.Env):
         action_mask: legal actions from ``GridRuleFilter``.
     Reward: ``goal_bonus`` on reaching the goal, minus small per-step energy/damage/time costs.
     An illegal action (only possible if the mask is ignored) is a no-op that still costs a step.
+    ``info`` reports each step's ``energy_used`` and ``damage``.
     Episode ends on goal (success), energy or health exhausted, or ``max_steps`` (truncation).
     """
 
@@ -110,6 +111,32 @@ class RobotGridEnv(gym.Env):
         self.energy, self.health, self.steps = self.max_energy, self.max_health, 0
         return self._obs(), {SCENARIO_SEED_KEY: scenario_seed}
 
+    def set_goal(self, goal: tuple[int, int]) -> None:
+        """Move the goal mid-episode (human intervention). The goal must be a reachable cell."""
+        r, c = int(goal[0]), int(goal[1])
+        if not (0 <= r < self.height and 0 <= c < self.width):
+            raise ValueError(f"goal {goal} is outside the {self.height}x{self.width} grid")
+        if self.grid[r, c] == BIG_ROCK:
+            raise ValueError(f"goal {goal} is on big_rock")
+        self.goal = (r, c)
+
+    def candidate_effects(self) -> dict[int, dict[str, Any]]:
+        """Rule-filter predictions for every legal action, for the shared action log."""
+        effects: dict[int, dict[str, Any]] = {}
+        for a in np.flatnonzero(self.rules.mask((self.grid, self.pos))):
+            out = self.rules.outcome(self.grid, self.pos, int(a))
+            if out is None:
+                continue
+            e: dict[str, Any] = {}
+            if out.pos != self.pos:
+                e["terrain"] = TERRAINS[self.grid[out.pos]]
+            e["energy"] = float(out.energy)
+            if out.damage:
+                e["damage"] = float(out.damage)
+            e["goal_distance"] = abs(self.goal[0] - out.pos[0]) + abs(self.goal[1] - out.pos[1])
+            effects[int(a)] = e
+        return effects
+
     def step(self, action: int) -> tuple[dict[str, np.ndarray], float, bool, bool, dict[str, Any]]:
         outcome = self.rules.outcome(self.grid, self.pos, int(action))
         illegal = outcome is None
@@ -128,7 +155,9 @@ class RobotGridEnv(gym.Env):
             reward += self.goal_bonus
         terminated = success or self.energy <= 0 or self.health <= 0
         truncated = not terminated and self.steps >= self.max_steps
-        info: dict[str, Any] = {"illegal_action": True} if illegal else {}
+        info: dict[str, Any] = {"energy_used": outcome.energy, "damage": outcome.damage}
+        if illegal:
+            info["illegal_action"] = True
         if terminated or truncated:
             info["is_success"] = bool(success)
         return self._obs(), float(reward), terminated, truncated, info

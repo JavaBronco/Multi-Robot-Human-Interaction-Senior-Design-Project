@@ -1,0 +1,27 @@
+# OpenVLA as ONE model for rovers + Pokémon battles (apps/joint/openvla.py).
+# Data:      data/joint (apps.robot_sim3d.export_records + apps.pokemon_battle.collect)
+# Fine-tune: python -m apps.joint.finetune_openvla --config configs/joint_openvla.yaml  (CUDA GPU!)
+# Evaluate:  python -m apps.joint.eval_joint --policies joint_openvla --images \
+#              --policy-cfg '{"adapter_path": "runs/joint_openvla_lora/adapter"}' --records data/joint
+seed: 0
+
+openvla:
+  model_path: openvla/openvla-7b
+  device: auto
+  local_files_only: true    # ~15 GB download; set false only when you mean to fetch it
+
+finetune:   # LoRA r=32 as in the official script. Needs CUDA >= ~27 GB (bf16), or QLoRA on 24 GB.
+  data_dir: data/joint
+  out_dir: runs/joint_openvla_lora
+  embodiments: null         # null = both tasks mixed; or e.g. [pokemon_battle]
+  max_train_records: null   # null = all (9,557 in data/joint)
+  max_val_records: 500      # validation subset checked every eval_every steps
+  lora_rank: 32
+  lora_dropout: 0.0
+  batch_size: 8
+  grad_accumulation_steps: 2   # 16 records per step -> ~600 steps per epoch
+  learning_rate: 5.0e-4
+  max_steps: 2000              # ~3 epochs
+  eval_every: 250
+  save_every: 500
+  use_quantization: false      # QLoRA (4-bit), CUDA only, lower quality

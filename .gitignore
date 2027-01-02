@@ -5,3 +5,6 @@ runs/
 wandb/
 .pytest_cache/
 .ruff_cache/
+data/
+.venv-*/
+weights/trainerai-v16c/
