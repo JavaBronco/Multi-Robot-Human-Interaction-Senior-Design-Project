@@ -1,7 +1,11 @@
-# Model framework (draft for team review)
+# FrameMorph Model: framework (draft for team review)
 
-Status: **proposal, updated 2026-12-20**. Items marked **[DECIDE]** still need a team decision.
-Only the flexible input module (section 3.1) is implemented so far.
+**FrameMorph** is the name of our one unified model. Its core is the Pokémon team's TrainerAI
+network; on LIBERO the core decides what to try next and MiniVLA moves the arm. The current design is
+**section 2b (31 Dec 2026)**. MiniVLA on its own is the baseline, not our model.
+
+Items marked **[DECIDE]** still need a team decision. The two decisions below are from before the
+core changed and are kept as background.
 
 **Decided (2026-12-19):** MiniVLA is the base model. Context reuses the Pokémon team's battle-memory
 design, generalized to all domains (section 3.2). LIBERO is used for testing, in small subsets
@@ -49,7 +53,7 @@ MiniVLA's released variants already include a 2-frame history
 (`minivla-history2-vq-libero90-prismatic`), so "add a couple of past frames" does not count as new.
 That variant becomes an extra baseline.
 
-## 2b. Decided 31 Dec 2026: the core is the Pokémon team's model
+## 2b. FrameMorph, decided 31 Dec 2026: the core is the Pokémon team's model
 
 This replaces the MiniVLA-based core drawn in section 3, which stays below as background. The core
 is TrainerAI's `BattlePolicy` (`Poke-Battle-Sim`, branch `phase-2`). MiniVLA is the LIBERO baseline.

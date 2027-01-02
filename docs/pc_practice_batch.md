@@ -1,4 +1,4 @@
-# Practice batch, training and test on the Windows PC
+# FrameMorph: practice batch, training and test on the Windows PC
 
 First finish `docs/libero_setup.md` up to and including step 4 (both checks must pass). Then run
 everything here in PowerShell, from this repository's folder. **Not yet run on Windows.**
@@ -57,6 +57,13 @@ The files are small (a few MB) and `weights` is not ignored by Git, so they can 
 retrain after seeing a test result, or the test no longer counts.
 
 ## 6. The test: four versions, 30 attempts each, all on this PC
+
+| Run | What it is |
+|---|---|
+| `win_plain` | MiniVLA alone, the baseline |
+| `win_memory` | MiniVLA + our hand-written memory rules |
+| `win_core` | **FrameMorph**: the trained core decides, MiniVLA moves the arm |
+| `win_core_no_knowledge` | FrameMorph without dataset knowledge |
 
 ```powershell
 $common = "--subset","compose","--trials","5","--precision","float32"

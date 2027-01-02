@@ -1,4 +1,4 @@
-# Running the LIBERO tests (Windows, macOS or Linux)
+# FrameMorph: running the LIBERO tests (Windows, macOS or Linux)
 
 Written for the Windows PC that will run the main tests. The Windows parts were checked from a Mac
 (package availability, and the start-up fixes in unit tests) but **have not yet been run on Windows**.
